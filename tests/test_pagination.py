@@ -2,6 +2,7 @@ import copy
 
 import flask
 import pytest
+from bson import ObjectId
 from werkzeug.exceptions import NotFound
 
 from flask_mongoengine import KeysetPagination, ListFieldPagination, Pagination
@@ -185,9 +186,6 @@ def _test_paginator(paginator, first_page_index):
         else:
             assert paginator.has_next
 
-        # if i == 3:
-        #     assert [None, 2, 3, 4, None] == list(paginator.iter_pages(0, 1, 1, 0))
-
         assert i == paginator.page
         assert i - 1 == paginator.prev_num
         assert i + 1 == paginator.next_num
@@ -200,11 +198,9 @@ def _test_paginator(paginator, first_page_index):
 def test_flask_pagination(app, todo):
     client = app.test_client()
     response = client.get("/", data={"page": 0, "per_page": 10})
-    print(response.status_code)
     assert response.status_code == 404
 
     response = client.get("/", data={"page": 6, "per_page": 10})
-    print(response.status_code)
     assert response.status_code == 404
 
 
@@ -217,3 +213,91 @@ def test_flask_pagination_next(app, todo):
         assert response.status_code == 200
         has_next = response.json["has_next"]
         page += 1
+
+
+@pytest.mark.parametrize("field_name", ["_id", "id", "pk", "title"])
+def test_keyset_pagination__visits_every_document_once(app, todo, field_name):
+    """Last page is full here, so empty page after it is a mistake."""
+    todo.objects(title__in=["post: 40", "post: 41"]).delete()
+    paginator = KeysetPagination(todo.objects, per_page=10, field_filter_by=field_name)
+
+    pages = [[item.title for item in page.items] for page in paginator]
+
+    assert [len(page) for page in pages] == [10, 10, 10, 10]
+    assert len({title for page in pages for title in page}) == 40
+
+
+def test_keyset_pagination__paginate_by_keyset_with_database_field_name(app, todo):
+    """Example from the documentation."""
+    first = todo.objects.paginate_by_keyset(per_page=5, field_filter_by="_id")
+    second = todo.objects.paginate_by_keyset(
+        per_page=5, field_filter_by="_id", last_field_value=list(first.items)[-1].id
+    )
+
+    assert [item.title for item in first.items] == [f"post: {i}" for i in range(5)]
+    assert [item.title for item in second.items] == [f"post: {i}" for i in range(5, 10)]
+
+
+def test_keyset_pagination__back_and_forth(app, todo):
+    def titles():
+        return sorted(int(item.title.split()[-1]) for item in paginator.items)
+
+    paginator = KeysetPagination(todo.objects, per_page=5)
+    assert (paginator.page, titles()) == (0, [0, 1, 2, 3, 4])
+    paginator.next()
+    paginator.next()
+    assert (paginator.page, titles()) == (2, [10, 11, 12, 13, 14])
+    paginator.prev()
+    assert (paginator.page, titles()) == (1, [5, 6, 7, 8, 9])
+    paginator.prev()
+    assert (paginator.page, titles()) == (0, [0, 1, 2, 3, 4])
+    paginator.next()
+    assert (paginator.page, titles()) == (1, [5, 6, 7, 8, 9])
+
+    # There is nothing before the first page, but it is still possible to return.
+    paginator.prev()
+    paginator.prev()
+    paginator.prev()
+    assert titles() == []
+    paginator.next()
+    assert (paginator.page, titles()) == (0, [0, 1, 2, 3, 4])
+
+
+def test_keyset_pagination__incorrect_direction(app, todo):
+    paginator = KeysetPagination(todo.objects, per_page=5)
+    with pytest.raises(ValueError, match="direction must be"):
+        paginator.get_page(todo.objects, 5, direction="sideways")
+
+
+def test_pagination__max_depth_is_kept_between_pages(app, todo):
+    paginator = todo.objects.paginate(page=1, per_page=5, max_depth=2)
+    assert paginator.max_depth == 2
+    assert paginator.next().max_depth == 2
+    assert paginator.next().prev().max_depth == 2
+
+
+def test_pagination__no_cache_queryset(app, todo):
+    paginator = Pagination(todo.objects.no_cache(), page=1, per_page=5)
+    assert paginator.total == 42
+    assert [i.title for i in paginator.next().items] == [
+        f"post: {i}" for i in range(5, 10)
+    ]
+
+
+@pytest.mark.parametrize(
+    ["first_page_index", "page", "expected"],
+    [
+        (1, 10, [1, 2, None, 8, 9, 10, 11, 12, 13, 14, 15, None, 19, 20]),
+        (0, 9, [0, 1, None, 7, 8, 9, 10, 11, 12, 13, 14, None, 18, 19]),
+    ],
+)
+def test_iter_pages__same_edges_for_any_first_page_index(
+    first_page_index, page, expected
+):
+    paginator = Pagination(range(200), page, 10, first_page_index=first_page_index)
+    assert list(paginator.iter_pages()) == expected
+
+
+def test_list_field_pagination__unknown_document(app, todo):
+    with pytest.raises(NotFound):
+        ListFieldPagination(todo.objects, ObjectId(), "comments", 1, 10)

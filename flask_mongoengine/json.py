@@ -3,18 +3,20 @@
 from functools import lru_cache
 
 from bson import DBRef, ObjectId, json_util
+from flask import Flask
 from mongoengine.base import BaseDocument
-from mongoengine.queryset import QuerySet
+from mongoengine.queryset.base import BaseQuerySet
 from pymongo.command_cursor import CommandCursor
+
+# BaseQuerySet covers both QuerySet and QuerySetNoCache.
+_MONGO_TYPES = (BaseDocument, BaseQuerySet, CommandCursor, DBRef, ObjectId)
 
 
 @lru_cache(maxsize=1)
 def use_json_provider() -> bool:
     """Split Flask before 2.2.0 and after, to use/not use JSON provider approach."""
-    from flask import __version__
-
-    version = list(__version__.split("."))
-    return int(version[0]) > 2 or (int(version[0]) == 2 and int(version[1]) > 1)
+    # Feature detection, as `flask.__version__` will be removed in Flask 3.2.
+    return hasattr(Flask, "json_provider_class")
 
 
 # noinspection PyProtectedMember
@@ -23,7 +25,7 @@ def _convert_mongo_objects(obj):
     converted = None
     if isinstance(obj, BaseDocument):
         converted = json_util._json_convert(obj.to_mongo())
-    elif isinstance(obj, QuerySet):
+    elif isinstance(obj, BaseQuerySet):
         converted = json_util._json_convert(obj.as_pymongo())
     elif isinstance(obj, CommandCursor):
         converted = json_util._json_convert(obj)
@@ -55,10 +57,7 @@ def _make_encoder(superclass):
 
         def default(self, obj):
             """Extend JSONEncoder default method, with Mongo objects."""
-            if isinstance(
-                obj,
-                (BaseDocument, QuerySet, CommandCursor, DBRef, ObjectId),
-            ):
+            if isinstance(obj, _MONGO_TYPES):
                 return _convert_mongo_objects(obj)
             return super().default(obj)
 
@@ -74,10 +73,7 @@ def _update_json_provider(superclass):
         @staticmethod
         def default(obj):
             """Extend JSONProvider default static method, with Mongo objects."""
-            if isinstance(
-                obj,
-                (BaseDocument, QuerySet, CommandCursor, DBRef, ObjectId),
-            ):
+            if isinstance(obj, _MONGO_TYPES):
                 return _convert_mongo_objects(obj)
             return superclass.default(obj)
 

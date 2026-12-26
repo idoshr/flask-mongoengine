@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import NoReturn
 
 import mongoengine
@@ -72,7 +72,7 @@ def todo(db):
         title = mongoengine.StringField(max_length=60)
         text = mongoengine.StringField()
         done = mongoengine.BooleanField(default=False)
-        pub_date = mongoengine.DateTimeField(default=datetime.utcnow)
+        pub_date = mongoengine.DateTimeField(default=lambda: datetime.now(timezone.utc))
         comments = mongoengine.ListField(mongoengine.StringField())
         comment_count = mongoengine.IntField()
 

@@ -1065,6 +1065,8 @@ class TestNumberFieldCommons:
             [-3, None, -3, None],
             [-1, -3, -1, -3],
             [3, 5, 3, 5],
+            [0, None, 0, None],
+            [None, 0, None, 0],
         ],
     )
     def test__init__method__set_number_range_validator__if_range_given(

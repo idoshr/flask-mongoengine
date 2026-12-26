@@ -1,3 +1,5 @@
+from datetime import datetime, timedelta, timezone
+
 import pytest
 from flask import session
 from pytest_mock import MockerFixture
@@ -75,3 +77,67 @@ def test_session_interface__should_raise_value_error_if_collection_name_not_stri
         MongoEngineSessionInterface(db, collection=unsupported_value)
 
     assert str(error.value) == "Collection argument should be string"
+
+
+@pytest.fixture
+def logout_app(app):
+    @app.route("/logout")
+    def logout():
+        session.clear()
+        return "bye"
+
+    @app.route("/user")
+    def user():
+        return session.get("a", "anonymous")
+
+    return app
+
+
+def test__save_session__respects_flask_cookie_settings(app):
+    app.config.update(
+        SESSION_COOKIE_SECURE=True,
+        SESSION_COOKIE_SAMESITE="Lax",
+        SESSION_COOKIE_PATH="/some-path",
+    )
+    cookie = app.test_client().get("/").headers["Set-Cookie"]
+
+    assert "Secure" in cookie
+    assert "HttpOnly" in cookie
+    assert "SameSite=Lax" in cookie
+    assert "Path=/some-path" in cookie
+
+
+def test__save_session__cookie_and_data_removed_on_session_clear(logout_app):
+    app = logout_app
+    client = app.test_client()
+    client.get("/")
+    assert app.session_interface.cls.objects.count() == 1
+
+    response = client.get("/logout")
+
+    assert app.session_interface.cls.objects.count() == 0
+    assert "Max-Age=0" in response.headers["Set-Cookie"]
+
+
+def test__open_session__cookie_not_accepted_after_session_clear(logout_app):
+    """Stolen or saved cookie should not work, after user logged out."""
+    cookie = logout_app.test_client().get("/").headers["Set-Cookie"].split(";")[0]
+    client = logout_app.test_client(use_cookies=False)
+    headers = {"Cookie": cookie}
+    assert client.get("/user", headers=headers).data == b"hello session"
+
+    client.get("/logout", headers=headers)
+
+    assert client.get("/user", headers=headers).data == b"anonymous"
+
+
+def test__open_session__expired_session_not_accepted(logout_app):
+    client = logout_app.test_client()
+    client.get("/")
+    assert client.get("/user").data == b"hello session"
+
+    logout_app.session_interface.cls.objects.update(
+        expiration=datetime.now(timezone.utc) - timedelta(seconds=1)
+    )
+
+    assert client.get("/user").data == b"anonymous"

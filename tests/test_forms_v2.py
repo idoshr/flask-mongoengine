@@ -1,6 +1,7 @@
 """Integration tests for new WTForms generation in Flask-Mongoengine 2.0."""
 
 import json
+from datetime import datetime
 from enum import Enum
 
 import pytest
@@ -425,3 +426,122 @@ class TestMongoURLField:
             wtf_fields.URLField,
             wtf_fields.StringField,
         ]
+
+
+class TestChoices:
+    """Mongoengine allows more choices formats than WTForms, all should work."""
+
+    @pytest.mark.parametrize(
+        "choices",
+        [
+            [1, 2],
+            (1, 2),
+            [(1, 1), (2, 2)],
+            ((1, "1"), (2, "2")),
+            [[1, "1"], [2, "2"]],
+        ],
+    )
+    def test__number_choices(self, local_app, db, choices):
+        class Pill(db.Document):
+            number = db.IntField(choices=choices)
+
+        PillForm = Pill.to_wtf_form()
+        form = PillForm(MultiDict({"number": "2"}))
+
+        assert form.validate()
+        assert form.save().number == 2
+        assert form.number() == (
+            '<select id="number" name="number">'
+            '<option value="1">1</option>'
+            '<option selected value="2">2</option>'
+            "</select>"
+        )
+        assert not PillForm(MultiDict({"number": "3"})).validate()
+
+    def test__choices_from_wtf_options(self, local_app, db):
+        """Example from the documentation."""
+
+        class Answer(db.Document):
+            agree = db.BooleanField(
+                wtf_options={"choices": [("", "Not selected"), ("yes", "Positive")]}
+            )
+
+        form = Answer.to_wtf_form()(MultiDict({"agree": "yes"}))
+
+        assert form.validate()
+        assert form.agree.data is True
+        assert '<option value="">Not selected</option>' in form.agree()
+        assert '<option selected value="yes">Positive</option>' in form.agree()
+
+    def test__normalize_choices__keep_values_supported_by_all_versions(self):
+        def get_choices():
+            return ["a"]
+
+        assert mongo_fields.normalize_choices(None) is None
+        assert mongo_fields.normalize_choices(get_choices) is get_choices
+        assert mongo_fields.normalize_choices({"a": "b"}) == {"a": "b"}
+
+
+class TestDateTimeFormats:
+    @pytest.mark.parametrize(
+        "submitted",
+        [
+            "2026-01-02T10:00",  # Browsers omit zero seconds
+            "2026-01-02T10:00:00",
+            "2026-01-02T10:00:00.000",
+            "2026-01-02 10:00:00",
+        ],
+    )
+    def test__browser_formats_accepted(self, local_app, db, submitted):
+        class Event(db.Document):
+            at = db.DateTimeField()
+            complex_at = db.ComplexDateTimeField()
+
+        form = Event.to_wtf_form()(
+            MultiDict({"at": submitted, "complex_at": submitted})
+        )
+
+        assert form.validate(), form.errors
+        assert form.at.data == form.complex_at.data == datetime(2026, 1, 2, 10)
+
+    def test__date_time_text_field__microseconds(self, local_app, db):
+        """Example from the documentation."""
+
+        class Event(db.Document):
+            at = db.ComplexDateTimeField(
+                wtf_field_class=mongo_fields.DateTimeTextField,
+                wtf_options={"format": "%Y-%m-%d %H:%M:%S.%f"},
+            )
+
+        form = Event.to_wtf_form()(MultiDict({"at": "2026-01-02 10:00:00.123456"}))
+
+        assert form.validate(), form.errors
+        assert form.at.data.microsecond == 123456
+        assert 'type="datetime"' in form.at()
+
+
+class TestModelForm:
+    @pytest.fixture()
+    def note(self, db):
+        class Note(db.Document):
+            title = db.StringField()
+
+        return Note(title="old").save()
+
+    def test__instance__used_to_fill_not_submitted_form(self, app, note):
+        with app.test_request_context("/"):
+            assert type(note).to_wtf_form()(instance=note).title.data == "old"
+
+    def test__instance__updated_by_submitted_form(self, app, note):
+        with app.test_request_context("/", method="POST", data={"title": "new"}):
+            form = type(note).to_wtf_form()(instance=note)
+            assert form.validate_on_submit()
+            form.save()
+
+        assert [n.title for n in type(note).objects] == ["new"]
+
+    def test__fields_kwargs__are_not_modified(self, local_app, note):
+        fields_kwargs = {"title": {"wtf_field_class": wtf_fields.HiddenField}}
+        for _ in range(2):
+            form = type(note).to_wtf_form(fields_kwargs=fields_kwargs)()
+            assert type(form.title) is wtf_fields.HiddenField

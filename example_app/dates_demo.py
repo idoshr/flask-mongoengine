@@ -1,8 +1,7 @@
 """Date and DateTime fields demo model."""
 
-from wtforms.fields import DateTimeField
-
 from example_app.models import db
+from flask_mongoengine.wtf.fields import DateTimeTextField
 
 
 class DateTimeModel(db.Document):
@@ -18,7 +17,8 @@ class DateTimeModel(db.Document):
         wtf_options={"render_kw": {"step": "1"}}
     )
     complex_datetime_microseconds = db.ComplexDateTimeField(
-        wtf_field_class=DateTimeField, wtf_options={"format": "%Y-%m-%d %H:%M:%S.%f"}
+        wtf_field_class=DateTimeTextField,
+        wtf_options={"format": "%Y-%m-%d %H:%M:%S.%f"},
     )
 
 

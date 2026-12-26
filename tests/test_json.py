@@ -1,5 +1,8 @@
 """Extension of app JSON capabilities."""
 
+import subprocess
+import sys
+
 import flask
 import pytest
 
@@ -78,3 +81,31 @@ def test_inheritance(app):
 
     assert json_provider_class == "MongoEngineJSONProvider"
     assert isinstance(app.json, DummyProvider)
+
+
+def test_json_module__does_not_depend_on_flask_version_attribute():
+    """`flask.__version__` is deprecated and will be removed in Flask 3.2."""
+    code = (
+        "import flask\n"
+        "vars(flask).pop('__version__', None)\n"
+        "vars(flask).pop('__getattr__', None)\n"
+        "assert not hasattr(flask, '__version__')\n"
+        "import flask_mongoengine\n"
+    )
+    subprocess.run([sys.executable, "-c", code], check=True)
+
+
+@pytest.mark.parametrize("message", ["ORM module", "JSONEncoder", "Passing"])
+def test_package_import__does_not_raise_own_deprecation_warnings(message):
+    """Projects with warnings converted to errors should be able to import us."""
+    if message == "JSONEncoder" and not use_json_provider():
+        pytest.skip("Expected with old Flask version")
+    subprocess.run(
+        [
+            sys.executable,
+            f"-Werror:{message}:DeprecationWarning",
+            "-c",
+            "import flask_mongoengine",
+        ],
+        check=True,
+    )

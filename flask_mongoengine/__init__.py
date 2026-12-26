@@ -13,7 +13,7 @@ from flask_mongoengine.sessions import *
 def current_mongoengine_instance():
     """Return a MongoEngine instance associated with current Flask app."""
     me = current_app.extensions.get("mongoengine", {})
-    for k, v in me.items():
+    for k in me:
         if isinstance(k, MongoEngine):
             return k
 
@@ -76,6 +76,8 @@ class MongoEngine:
         # Flask related data
         self.app = None
         self.config = config
+        # Settings passed by user, unlike `app.config`, are shared between all apps.
+        self._user_config = config
 
         # Extended documents classes
         self.Document = documents.Document
@@ -115,11 +117,10 @@ class MongoEngine:
 
         if config:
             # Passed config have max priority, over init config.
-            self.config = config
+            self._user_config = config
 
-        if not self.config:
-            # If no configs passed, use app.config.
-            self.config = app.config
+        # If no configs passed, use app.config. Every app use its own one.
+        self.config = self._user_config or app.config
 
         # Obtain db connection(s)
         connections = create_connections(self.config)

@@ -6,8 +6,8 @@ Tests for ``MongoDebugPanel`` and related mongo events listener.
 
 import contextlib
 
-import flask
 import jinja2
+import mongoengine
 import pymongo
 import pytest
 from flask import Flask
@@ -21,11 +21,16 @@ from pymongo import monitoring  # noqa
 from pymongo.errors import OperationFailure  # noqa
 from pytest_mock import MockerFixture  # noqa
 
+from flask_mongoengine.json import use_json_provider  # noqa
 from flask_mongoengine.panels import (  # noqa
     MongoCommandLogger,
     MongoDebugPanel,
     _maybe_patch_jinja_loader,
     mongo_command_logger,
+)
+
+flask_1_not_supported = pytest.mark.skipif(
+    not hasattr(Flask, "ensure_sync"), reason="Flask 1.1.4 is not supported"
 )
 
 
@@ -55,7 +60,7 @@ def registered_monitoring() -> MongoCommandLogger:
         monitoring._LISTENERS.command_listeners.remove(mongo_command_logger)
 
 
-@pytest.mark.skipif(flask.__version__ == "1.1.4", reason="Flask 1.1.4 is not supported")
+@flask_1_not_supported
 def test__maybe_patch_jinja_loader__replace_loader_when_initial_loader_is_not_choice_loader():
     jinja2_env = jinja2.Environment()
     assert not isinstance(jinja2_env.loader, ChoiceLoader)
@@ -63,7 +68,7 @@ def test__maybe_patch_jinja_loader__replace_loader_when_initial_loader_is_not_ch
     assert isinstance(jinja2_env.loader, ChoiceLoader)
 
 
-@pytest.mark.skipif(flask.__version__ == "1.1.4", reason="Flask 1.1.4 is not supported")
+@flask_1_not_supported
 def test__maybe_patch_jinja_loader__extend_loader_when_initial_loader_is_choice_loader():
     jinja2_env = jinja2.Environment(loader=ChoiceLoader([DictLoader({"1": "1"})]))
     assert isinstance(jinja2_env.loader, ChoiceLoader)
@@ -72,7 +77,7 @@ def test__maybe_patch_jinja_loader__extend_loader_when_initial_loader_is_choice_
     assert len(jinja2_env.loader.loaders) == 2
 
 
-@pytest.mark.skipif(flask.__version__ == "1.1.4", reason="Flask 1.1.4 is not supported")
+@flask_1_not_supported
 class TestMongoDebugPanel:
     """Trivial tests to highlight any unexpected changes in namings or code."""
 
@@ -225,7 +230,8 @@ class TestMongoCommandLogger:
 
     def test__failed_command_logged__logged(self, py_db, registered_monitoring):
         """Failed command index 1 in provided test."""
-        col = pymongo.collection.Collection(py_db, "test", create=True)
+        py_db.command("create", "test")
+        col = py_db.test
         with contextlib.suppress(OperationFailure):
             col.create_index([["_id", -1]], name="foo")
         assert registered_monitoring.started_operations_count == 2
@@ -254,3 +260,31 @@ class TestMongoCommandLogger:
             in registered_monitoring.queries[1].server_response["errmsg"]
         )
         assert registered_monitoring.queries[1].request_status == "Failed"
+
+
+@pytest.mark.skipif(not use_json_provider(), reason="Requires modern toolbar version")
+def test__toolbar__renders_panel_with_real_queries(app_no_mongo_monitoring):
+    """Complete chain: request -> monitoring -> template -> toolbar in the page."""
+    from flask_mongoengine import MongoEngine
+
+    app = app_no_mongo_monitoring
+    app.config["MONGODB_SETTINGS"] = [{"db": "flask_mongoengine_test_db"}]
+    db = MongoEngine(app)
+
+    class Note(db.Document):
+        text = db.StringField()
+
+    @app.route("/")
+    def index():
+        Note(text="toolbar note").save()
+        return "<html><body>page</body></html>"
+
+    try:
+        page = app.test_client().get("/").text
+    finally:
+        db.connection["default"].drop_database("flask_mongoengine_test_db")
+        mongoengine.disconnect_all()
+
+    assert "MongoDB Operations" in page
+    assert "toolbar note" in page
+    assert "Succeed" in page

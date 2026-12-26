@@ -88,3 +88,14 @@ def test_basic_insert(app):
         assert "title" in i
         assert "text" in i
     assert len(result) == 2
+
+
+def test_no_cache_queryset(app, todo):
+    todo(title="First Item").save()
+
+    @app.route("/no_cache")
+    def no_cache():
+        return flask.jsonify(result=todo.objects().no_cache())
+
+    result = flask.json.loads(app.test_client().get("/no_cache").data)["result"]
+    assert [item["title"] for item in result] == ["First Item"]

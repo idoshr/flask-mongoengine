@@ -348,7 +348,8 @@ def test_modelradiofield(app, db):
         assert form.validate()
 
         assert form.answer.type == "RadioField"
-        assert form.answer.choices == choices
+        # Radio buttons are rendered in the same order and with the same labels
+        assert [(option.data, option.label.text) for option in form.answer] == choices
 
 
 def test_filefield(app, db):
@@ -554,3 +555,49 @@ def test_csrf_token(app, db):
         assert "csrf_token" in form
         assert form.validate()
         form.save()
+
+
+@pytest.mark.parametrize("submitted", ["not-an-object-id", "5f0c1c2b9d3e4f0011223344"])
+def test_modelselectfield__unknown_id_is_validation_error(app, db, submitted):
+    """Any user can submit any value, this should not be an unhandled exception."""
+
+    class Dog(db.Document):
+        name = db.StringField()
+
+    class DogOwner(db.Document):
+        dog = db.ReferenceField(document_type=Dog)
+        dogs = db.ListField(field=db.ReferenceField(document_type=Dog))
+
+    Dog(name="fido").save()
+    with app.test_request_context("/"):
+        form = model_form(DogOwner)(MultiDict({"dog": submitted, "dogs": submitted}))
+        assert not form.validate()
+        assert set(form.errors) == {"dog", "dogs"}
+
+
+def test_datetimefield__is_text_input_with_any_format(app, db):
+    class Event(db.Document):
+        at = db.DateTimeField()
+
+    with app.test_request_context("/"):
+        form = model_form(Event)(MultiDict({"at": "2026-01-02 03:04:05"}))
+        assert form.validate()
+        assert form.at.data == datetime.datetime(2026, 1, 2, 3, 4, 5)
+        assert 'type="datetime"' in form.at()
+        assert 'value="2026-01-02 03:04:05"' in form.at()
+
+        form = model_form(Event, field_args={"at": {"format": "%d/%m/%Y"}})(
+            MultiDict({"at": "02/01/2026"})
+        )
+        assert form.validate()
+        assert form.at.data == datetime.datetime(2026, 1, 2)
+
+
+def test_numbers__zero_is_valid_limit(app, db):
+    class Stock(db.Document):
+        amount = db.IntField(min_value=0)
+
+    with app.test_request_context("/"):
+        StockForm = model_form(Stock)
+        assert StockForm(MultiDict({"amount": "0"})).validate()
+        assert not StockForm(MultiDict({"amount": "-1"})).validate()

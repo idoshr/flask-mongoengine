@@ -1,5 +1,6 @@
 import mongoengine
 import pytest
+from flask import Flask
 from mongoengine.connection import ConnectionFailure
 from mongoengine.context_managers import switch_db
 from pymongo.database import Database
@@ -12,10 +13,8 @@ from flask_mongoengine import MongoEngine, current_mongoengine_instance
 
 def is_mongo_mock_not_installed() -> bool:
     try:
-        import mongomock.__version__  # noqa
+        import mongomock  # noqa
     except ImportError:
-        return True
-    except DeprecationWarning:
         return True
     return False
 
@@ -30,8 +29,7 @@ def get_mongomock_client():
 
 
 def is_mongoengine_version_greater_than(major, minor, patch):
-    v = tuple(mongoengine.__version__.split("."))
-    return int(v[0]) >= major and int(v[1]) >= minor and int(v[2]) >= patch
+    return mongoengine.VERSION >= (major, minor, patch)
 
 
 def test_connection__should_use_defaults__if_no_settings_provided(app):
@@ -381,4 +379,55 @@ def test_connection_kwargs(app):
     db = MongoEngine(app)
 
     assert db.connection["tz_aware_true"].codec_options.tz_aware
+    assert db.connection["tz_aware_true"].options.pool_options.max_pool_size == 10
     assert db.connection["tz_aware_true"].read_preference == ReadPreference.SECONDARY
+
+
+def test_connection__should_use_own_config_of_each_app(app):
+    """Same extension instance, initialized by several apps (application factory)."""
+    db = MongoEngine()
+    configs = {}
+    for name in ("first", "second"):
+        flask_app = Flask(name)
+        flask_app.config["MONGODB_SETTINGS"] = {
+            "ALIAS": f"{name}_alias",
+            "DB": f"flask_mongoengine_{name}_test_db",
+        }
+        db.init_app(flask_app)
+        with flask_app.app_context():
+            configs[name] = list(db.connection)
+
+    assert configs == {"first": ["first_alias"], "second": ["second_alias"]}
+
+
+def test_connection__should_share_user_provided_config_between_apps(app):
+    """Config passed to extension itself has priority over any application config."""
+    config = {
+        "MONGODB_SETTINGS": {"ALIAS": "shared", "DB": "flask_mongoengine_test_db"}
+    }
+    with pytest.warns(DeprecationWarning, match="Passing flat configuration"):
+        db = MongoEngine(config=config)
+
+    for name in ("first", "second"):
+        flask_app = Flask(name)
+        flask_app.config["MONGODB_SETTINGS"] = {"ALIAS": "ignored"}
+        db.init_app(flask_app)
+        with flask_app.app_context():
+            assert list(db.connection) == ["shared"]
+
+
+@pytest.mark.parametrize(
+    ["setting", "value", "option"],
+    [
+        ("SERVERSELECTIONTIMEOUTMS", 1500, "server_selection_timeout"),
+        ("serverSelectionTimeoutMS", 1500, "server_selection_timeout"),
+        ("MONGODB_SERVERSELECTIONTIMEOUTMS", 1500, "server_selection_timeout"),
+    ],
+)
+def test_connection__pymongo_options_are_not_case_sensitive(
+    app, setting, value, option
+):
+    app.config["MONGODB_SETTINGS"] = {"DB": "flask_mongoengine_test_db", setting: value}
+    db = MongoEngine(app)
+    options = db.connection["default"].options
+    assert getattr(options, option) == value / 1000

@@ -22,7 +22,8 @@ def _get_name(setting_name: str) -> str:
     This function address this issue, and potentially address cases when pymongo will
     become case-sensitive in some settings by same reasons as mongoengine done.
 
-    Based on pymongo 4.1.1 settings.
+    Based on pymongo 4.1.1 settings. Newer settings, like ``timeoutMS``, are not used by
+    mongoengine, so any case is accepted for them.
     """
     KNOWN_CAMEL_CASE_SETTINGS = {
         "directconnection": "directConnection",

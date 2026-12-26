@@ -10,15 +10,63 @@ from typing import Callable, Optional
 
 import wtforms
 from flask import json
+from mongoengine.errors import ValidationError as MongoValidationError
 from mongoengine.queryset import DoesNotExist
 from wtforms import fields as wtf_fields
 from wtforms import validators as wtf_validators
 from wtforms import widgets as wtf_widgets
 
+try:
+    # WTForms >= 3.3.0, where raw tuples are deprecated (removed in 3.4/4.0).
+    from wtforms.fields.choices import Choice, SelectChoice
+except ImportError:  # pragma: no cover
+    Choice = None
+    SelectChoice = None
+
 wtf_version = list(wtforms.__version__.split("."))
 new_wtf_version = (int(wtf_version[0]) >= 3 and int(wtf_version[1]) >= 1) or int(
     wtf_version[0]
 ) > 3
+
+
+def normalize_choices(choices):
+    """
+    Convert list-like ``choices`` to the format expected by installed WTForms version.
+
+    Mongoengine allows ``choices`` to be any iterable of plain values, or of
+    ``(value, label)`` pairs. WTForms before 3.3.0 accepted the same input, newer
+    versions require :class:`wtforms.fields.SelectChoice` objects, and fail on plain
+    values that are not strings.
+
+    Callable, dictionary and `None` values are returned as is, same as any value on
+    WTForms before 3.3.0.
+    """
+    if (
+        SelectChoice is None
+        or choices is None
+        or callable(choices)
+        or isinstance(choices, dict)
+    ):
+        return choices
+
+    normalized = []
+    for choice in choices:
+        if isinstance(choice, (SelectChoice, Choice)):
+            normalized.append(choice)
+        elif isinstance(choice, (list, tuple)):
+            normalized.append(SelectChoice(*choice))
+        else:
+            normalized.append(SelectChoice(value=choice, label=choice))
+    return normalized
+
+
+def _make_choice(value, label, selected, render_kw):
+    """Build :func:`iter_choices` item in format expected by installed WTForms."""
+    if Choice is not None:
+        return Choice(value, label, selected, render_kw)
+    if new_wtf_version:
+        return value, label, selected, render_kw
+    return value, label, selected
 
 
 def coerce_boolean(value: Optional[str]) -> Optional[bool]:
@@ -84,10 +132,9 @@ class QuerySetSelectField(wtf_fields.SelectFieldBase):
         iterable of (value, label, selected) tuples.
         """
         if self.allow_blank:
-            if new_wtf_version:
-                yield "__None", self.blank_text, self.data is None, self.render_kw or dict()
-            else:
-                yield "__None", self.blank_text, self.data is None
+            yield _make_choice(
+                "__None", self.blank_text, self.data is None, self.render_kw or {}
+            )
 
         if self.queryset is None:
             return
@@ -104,10 +151,7 @@ class QuerySetSelectField(wtf_fields.SelectFieldBase):
                 selected = obj in self.data
             else:
                 selected = self._is_selected(obj)
-            if new_wtf_version:
-                yield obj.id, label, selected, self.render_kw or {}
-            else:
-                yield obj.id, label, selected
+            yield _make_choice(obj.id, label, selected, self.render_kw or {})
 
     def process_formdata(self, valuelist):
         """
@@ -125,7 +169,8 @@ class QuerySetSelectField(wtf_fields.SelectFieldBase):
         try:
             obj = self.queryset.get(pk=valuelist[0])
             self.data = obj
-        except DoesNotExist:
+        except (DoesNotExist, MongoValidationError):
+            # MongoValidationError: submitted value cannot be a primary key at all.
             self.data = None
 
     def pre_validate(self, form):
@@ -176,8 +221,10 @@ class QuerySetSelectMultipleField(QuerySetSelectField):
             return
 
         self.queryset.rewind()
-        self.data = list(self.queryset(pk__in=valuelist))
-        if not len(self.data):
+        try:
+            self.data = list(self.queryset(pk__in=valuelist)) or None
+        except MongoValidationError:
+            # At least one of submitted values cannot be a primary key at all.
             self.data = None
 
     def _is_selected(self, item):
@@ -349,7 +396,7 @@ class MongoBooleanField(wtf_fields.SelectField):
             label=label,
             validators=validators,
             coerce=coerce,
-            choices=choices,
+            choices=normalize_choices(choices),
             validate_choice=validate_choice,
             **kwargs,
         )
@@ -426,6 +473,30 @@ class MongoFloatField(wtf_fields.FloatField):
     """
 
     widget = wtf_widgets.NumberInput(step="any")
+
+
+class _DateTimeTextInput(wtf_widgets.DateTimeLocalInput):
+    """Renders the same HTML as :class:`wtforms.widgets.DateTimeInput`."""
+
+    input_type = "datetime"
+
+
+class DateTimeTextField(wtf_fields.DateTimeLocalField):
+    """
+    Drop-in replacement for :class:`wtforms.fields.DateTimeField`.
+
+    Original class is deprecated in WTForms 3.3 and will be removed in WTForms 3.4.
+    This one keeps its behaviour: browsers show it as regular text input, so any
+    date and time :attr:`format` can be used, microseconds included.
+    """
+
+    widget = _DateTimeTextInput()
+
+    def __init__(
+        self, label=None, validators=None, format="%Y-%m-%d %H:%M:%S", **kwargs
+    ):
+        """Same parameters and defaults as :class:`wtforms.fields.DateTimeField`."""
+        super().__init__(label, validators, format=format, **kwargs)
 
 
 class MongoDictField(MongoTextAreaField):

@@ -1,8 +1,7 @@
 import logging
 import uuid
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
-from bson.tz_util import utc
 from flask.sessions import SessionInterface, SessionMixin
 from werkzeug.datastructures import CallbackDict
 
@@ -33,9 +32,9 @@ class MongoEngineSessionInterface(SessionInterface):
         """
 
         logger.warning(
-            "Session management by flask-mongoengine soon to be deprecat."
-            "We recommended to migrate to flask-session."
-            "for migration guid follow this instruction: "
+            "Session management by flask-mongoengine soon to be deprecated. "
+            "We recommend to migrate to flask-session. "
+            "For migration guide follow this instruction: "
             "https://flask-mongoengine-3.readthedocs.io/en/latest/session_interface.html"
         )
 
@@ -74,29 +73,48 @@ class MongoEngineSessionInterface(SessionInterface):
                 expiration = stored_session.expiration
 
                 if not expiration.tzinfo:
-                    expiration = expiration.replace(tzinfo=utc)
+                    expiration = expiration.replace(tzinfo=timezone.utc)
 
-                if expiration > datetime.utcnow().replace(tzinfo=utc):
+                if expiration > datetime.now(timezone.utc):
                     return MongoEngineSession(
                         initial=stored_session.data, sid=stored_session.sid
                     )
 
         return MongoEngineSession(sid=str(uuid.uuid4()))
 
-    def save_session(self, app, session, response):
-        domain = self.get_cookie_domain(app)
-        httponly = self.get_cookie_httponly(app)
+    def _get_cookie_options(self, app) -> dict:
+        """Cookie attributes based on Flask ``SESSION_COOKIE_*`` configuration."""
+        options = {
+            "domain": self.get_cookie_domain(app),
+            "path": self.get_cookie_path(app),
+            "secure": self.get_cookie_secure(app),
+            "httponly": self.get_cookie_httponly(app),
+            "samesite": self.get_cookie_samesite(app),
+        }
+        # Flask >= 3.1.0
+        if hasattr(self, "get_cookie_partitioned") and self.get_cookie_partitioned(app):
+            options["partitioned"] = True
+        return options
 
-        # If the session is modified to be empty, remove the cookie.
+    def save_session(self, app, session, response):
+        cookie_options = self._get_cookie_options(app)
+
+        # If the session is modified to be empty, remove stored data and the cookie.
         # If the session is empty, return without setting the cookie.
         if not session:
             if session.modified:
-                response.delete_cookie(app.config["SESSION_COOKIE_NAME"], domain=domain)
+                # Without this, old cookie value is still valid until expiration.
+                self.cls.objects(sid=session.sid).delete()
+                # Not a `delete_cookie`, as it has less options in old Werkzeug.
+                response.set_cookie(
+                    app.config["SESSION_COOKIE_NAME"],
+                    expires=0,
+                    max_age=0,
+                    **cookie_options,
+                )
             return
 
-        expiration = datetime.utcnow().replace(tzinfo=utc) + self.get_expiration_time(
-            app, session
-        )
+        expiration = datetime.now(timezone.utc) + self.get_expiration_time(app, session)
 
         if session.modified:
             self.cls(sid=session.sid, data=session, expiration=expiration).save()
@@ -105,6 +123,5 @@ class MongoEngineSessionInterface(SessionInterface):
             app.config["SESSION_COOKIE_NAME"],
             session.sid,
             expires=expiration,
-            httponly=httponly,
-            domain=domain,
+            **cookie_options,
         )
