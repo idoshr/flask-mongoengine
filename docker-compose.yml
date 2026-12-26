@@ -1,12 +1,13 @@
-version: "3.3"
 volumes:
-  db_data: {}
+  # Data files of old MongoDB versions cannot be opened by the new ones directly.
+  # Use new volume name with every major version update.
+  db_data_v9: {}
 
 services:
   mongo:
-    image: mongo:4.4
+    image: mongo:9.0
     volumes:
-      - db_data:/data/db/
+      - db_data_v9:/data/db/
     ports:
       - 27017:27017
     restart: always
@@ -17,7 +18,7 @@ services:
       dockerfile: ./example_app/compose/flask/Dockerfile
     depends_on:
       - mongo
-    command: python ./example_app/app.py
+    command: python -m example_app.app
     ports:
       - 8000:8000
     volumes:
