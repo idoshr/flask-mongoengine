@@ -207,6 +207,7 @@ class TestMongoCommandLogger:
         registered_monitoring.reset_tracker()
         yield db
         client.drop_database(db)
+        client.close()
 
     def test__normal_command__logged(self, py_db, registered_monitoring):
         post = {

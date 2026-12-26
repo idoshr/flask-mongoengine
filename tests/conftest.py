@@ -22,6 +22,7 @@ def session_clean_up() -> NoReturn:
     client.drop_database("flask_mongoengine_test_db")
     client.drop_database("flask_mongoengine_test_db_1")
     client.drop_database("flask_mongoengine_test_db_2")
+    client.close()
 
 
 @pytest.fixture()
