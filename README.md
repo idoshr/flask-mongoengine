@@ -64,6 +64,23 @@ pip install flask-mongoengine-3[toolbar]
 pip install flask-mongoengine-3[wtf,toolbar]
 ```
 
+## Supported versions
+
+| Package     | Supported versions                             |
+| ----------- | ---------------------------------------------- |
+| Python      | 3.8 - 3.15                                     |
+| MongoDB     | 4.4, 5.0, 6.0, 7.0, 8.x, 9.0                   |
+| MongoEngine | 0.21 and newer, 0.29.1 or newer is recommended |
+| Flask       | 1.1.4, 2.x, 3.x                                |
+| WTForms     | 3.0 and newer                                  |
+
+Some of the old versions do not work with the new ones, regardless of
+Flask-MongoEngine:
+
+- [MongoEngine] before 0.29.1 requires ``pymongo<4.9``.
+- [MongoEngine] before 0.24 and [Flask] before 2.3 should be used with Python 3.11 or
+  older.
+
 ## Flask configuration
 
 Flask-mongoengine does not provide any configuration defaults. User is responsible

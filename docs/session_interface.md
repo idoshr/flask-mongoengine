@@ -30,7 +30,8 @@ app = Flask(__name__)
 db = MongoEngine(app)
 
 # app.session_interface = MongoEngineSessionInterface(db)
-app.config['SESSION_MONGODB'] = db.connection
+app.config['SESSION_TYPE'] = 'mongodb'
+app.config['SESSION_MONGODB'] = db.connection['default']
 app.config['SESSION_MONGODB_DB'] = '<YOUR_DEFAULT_DB>'
 app.config['SESSION_MONGODB_COLLECT'] = 'session'
 Session(app)

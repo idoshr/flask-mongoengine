@@ -212,7 +212,8 @@ default the generated field will use HTML5 `<input type="datetime-local">` with
 precision set to milliseconds.
 
 If you require concrete microseconds for edit purposes, please use
-{class}`wtforms.fields.DateTimeField` with correct format (see examples below).
+{class}`~flask_mongoengine.wtf.fields.DateTimeTextField` with correct format (see
+examples below).
 
 Field is easy adjustable, to use any other precision. Check examples and example app
 for more details.
@@ -254,16 +255,16 @@ class DateTimeModel(db.Document):
 
 ```python
 """dates_demo.py"""
-from wtforms.fields import DateTimeField
-
 from example_app.models import db
+from flask_mongoengine.wtf.fields import DateTimeTextField
 
 
 class DateTimeModel(db.Document):
     """Documentation example model."""
 
     complex_datetime_microseconds = db.ComplexDateTimeField(
-        wtf_field_class=DateTimeField, wtf_options={"format": "%Y-%m-%d %H:%M:%S.%f"}
+        wtf_field_class=DateTimeTextField,
+        wtf_options={"format": "%Y-%m-%d %H:%M:%S.%f"},
     )
 ```
 
@@ -311,7 +312,9 @@ use HTML5 `<input type="datetime-local">` with precision set to seconds.
 Field is easy adjustable, to use any other precision. Check examples and example app
 for more details.
 
-It is possible to use {class}`wtforms.fields.DateTimeField` for text input behaviour.
+It is possible to use {class}`~flask_mongoengine.wtf.fields.DateTimeTextField` for text
+input behaviour. It replaces {class}`wtforms.fields.DateTimeField`, that is deprecated and
+will be removed in WTForms 3.4.
 
 ### Examples
 
