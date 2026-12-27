@@ -43,8 +43,9 @@ __all__ = [
     "UUIDField",
 ]
 import decimal
+import inspect
 import warnings
-from typing import Callable, List, Optional, Type, Union
+from typing import Callable, Iterable, List, Optional, Type, Union
 
 from bson import ObjectId
 from mongoengine import fields
@@ -72,6 +73,50 @@ _DATETIME_FORMATS = (
     "%Y-%m-%d %H:%M",
     "%Y-%m-%dT%H:%M",
 )
+
+
+def _is_option_supported(field_class: Type, option: str) -> Optional[bool]:
+    """
+    Check that form field class can be created with the given keyword argument.
+
+    :returns: `None` if this is unknown: class defined by user has own
+        ``__init__(**kwargs)``, that may accept any argument, or set it by itself.
+    """
+    for cls in getattr(field_class, "__mro__", ()):
+        if "__init__" not in vars(cls):
+            continue
+        parameters = inspect.signature(cls.__init__).parameters
+        if option in parameters:
+            return True
+        if not any(p.kind is p.VAR_KEYWORD for p in parameters.values()):
+            return False
+        if cls.__module__.partition(".")[0] not in ("wtforms", "flask_mongoengine"):
+            return None
+    return None
+
+
+def _drop_unsupported_options(
+    field_class: Type, options: dict, user_options: Iterable[str]
+) -> dict:
+    """
+    Return generated ``options`` without the ones, not known by ``field_class``.
+
+    Form field class may be not the one, that options were generated for. It can be
+    replaced by user, and it is always replaced if database field has ``choices``.
+
+    :param user_options: Names of options set by user, these are never removed.
+    """
+    unsupported = {
+        option
+        for option in ("format", "null")
+        if _is_option_supported(field_class, option) is False
+    }
+    # WTForms raises an exception if both are set.
+    if options.get("use_locale") or not _is_option_supported(field_class, "places"):
+        unsupported.add("places")
+
+    unsupported.difference_update(user_options)
+    return {key: value for key, value in options.items() if key not in unsupported}
 
 
 @wtf_required
@@ -308,6 +353,11 @@ class WtfFieldMixin:
         )
         if field_kwargs:
             wtf_field_kwargs.update(field_kwargs)
+        wtf_field_kwargs = _drop_unsupported_options(
+            wtf_field_class,
+            wtf_field_kwargs,
+            user_options={*field_kwargs, *(self.wtf_options or {})},
+        )
         if "choices" in wtf_field_kwargs:
             wtf_field_kwargs["choices"] = custom_fields.normalize_choices(
                 wtf_field_kwargs["choices"]
@@ -353,6 +403,9 @@ class BooleanField(WtfFieldMixin, fields.BooleanField):
     """
 
     DEFAULT_WTF_FIELD = custom_fields.MongoBooleanField if custom_fields else None
+    DEFAULT_WTF_CHOICES_COERCE = (
+        staticmethod(custom_fields.coerce_boolean) if custom_fields else None
+    )
 
 
 class CachedReferenceField(WtfFieldMixin, fields.CachedReferenceField):
@@ -385,7 +438,7 @@ class ComplexDateTimeField(WtfFieldMixin, fields.ComplexDateTimeField):
     All arguments should be passed as keyword arguments, to exclude unexpected behaviour.
 
     .. important::
-        During WTForm generation this field uses :class:`wtforms.fields.DateTimeLocalField`
+        During WTForm generation this field uses :class:`~.MongoDateTimeLocalField`
         with milliseconds accuracy. Direct microseconds not supported by browsers for
         this type of field. If exact microseconds support required, please use
         :class:`flask_mongoengine.wtf.fields.DateTimeTextField` with extended text
@@ -394,7 +447,7 @@ class ComplexDateTimeField(WtfFieldMixin, fields.ComplexDateTimeField):
         This does not affect on in database accuracy.
     """
 
-    DEFAULT_WTF_FIELD = wtf_fields.DateTimeLocalField if wtf_fields else None
+    DEFAULT_WTF_FIELD = custom_fields.MongoDateTimeLocalField if custom_fields else None
 
     @property
     @wtf_required
@@ -426,7 +479,7 @@ class DateTimeField(WtfFieldMixin, fields.DateTimeField):
     All arguments should be passed as keyword arguments, to exclude unexpected behaviour.
     """
 
-    DEFAULT_WTF_FIELD = wtf_fields.DateTimeLocalField if wtf_fields else None
+    DEFAULT_WTF_FIELD = custom_fields.MongoDateTimeLocalField if custom_fields else None
 
     @property
     @wtf_required
@@ -454,10 +507,12 @@ class DecimalField(WtfFieldMixin, fields.DecimalField):
     @wtf_required
     def wtf_generated_options(self) -> dict:
         """
-        Extend form validators with :class:`wtforms.validators.NumberRange`.
+        Extend form validators with :class:`wtforms.validators.NumberRange`, and show
+        the same amount of decimal places, as stored in the database.
         """
         options = super().wtf_generated_options
         options = _setup_numbers_common_validators(options, self)
+        options["places"] = self.precision
 
         return options
 
@@ -473,6 +528,7 @@ class DictField(WtfFieldMixin, fields.DictField):
     DEFAULT_WTF_FIELD = custom_fields.MongoDictField if custom_fields else None
 
     @property
+    @wtf_required
     def wtf_generated_options(self) -> dict:
         """Extends default field options with `null` bypass."""
         options = super().wtf_generated_options
@@ -1183,7 +1239,8 @@ class StringField(WtfFieldMixin, fields.StringField):
                 DeprecationWarning,
                 stacklevel=2,
             )
-            wtf_field_class = wtf_field_class or custom_fields.MongoPasswordField
+            if custom_fields:
+                wtf_field_class = wtf_field_class or custom_fields.MongoPasswordField
 
         if textarea:
             warnings.warn(
@@ -1196,7 +1253,8 @@ class StringField(WtfFieldMixin, fields.StringField):
                 DeprecationWarning,
                 stacklevel=2,
             )
-            wtf_field_class = wtf_field_class or custom_fields.MongoTextAreaField
+            if custom_fields:
+                wtf_field_class = wtf_field_class or custom_fields.MongoTextAreaField
 
         super().__init__(
             validators=validators,
@@ -1214,7 +1272,7 @@ class StringField(WtfFieldMixin, fields.StringField):
         """Parent class overwrite with support of class adjustment by field size."""
         if self._wtf_field_class:
             return self._wtf_field_class
-        if self.max_length or self.min_length:
+        if (self.max_length or self.min_length) and not self.choices and custom_fields:
             return custom_fields.MongoStringField
         return super().wtf_field_class
 

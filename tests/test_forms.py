@@ -12,6 +12,7 @@ try:
 except ImportError:
     model_form = None
 wtforms = pytest.importorskip("wtforms")
+pytest.importorskip("flask_wtf")
 
 
 def test_binaryfield(app, db):
@@ -642,6 +643,23 @@ class TestUnknownChoice:
         assert not form.validate()
         assert set(form.errors) == {"dogs"}
 
+    @pytest.mark.parametrize("position", [0, 1])
+    def test__multiple__one_unknown_id(self, owner, OwnerForm, position):
+        """Correct, but already deleted document. Known one is still selected."""
+        dog = owner.dogs[0]
+        submitted = [str(dog.id)]
+        submitted.insert(position, "5f0c1c2b9d3e4f0011223344")
+        form = OwnerForm(MultiDict({"dogs": submitted}), instance=owner)
+        assert not form.validate()
+        assert form.errors == {"dogs": ["Not a valid choice"]}
+        assert form.dogs.data == [dog]
+
+    def test__multiple__same_id_in_different_formats(self, owner, OwnerForm):
+        dog_id = str(owner.dogs[0].id)
+        form = OwnerForm(MultiDict({"dogs": [dog_id, dog_id.upper(), ""]}))
+        assert form.validate()
+        assert form.dogs.data == [owner.dogs[0]]
+
     def test__multiple__error_is_not_cleared_by_optional_validator(
         self, owner, OwnerForm
     ):
@@ -684,3 +702,84 @@ class TestUnknownChoice:
             assert not form.validate()
             assert form.errors == {"room": ["Not a valid choice"]}
             assert GuestForm(MultiDict({"room": "1"})).validate()
+
+    def test__multiple__custom_primary_key(self, app, db):
+        class Room(db.Document):
+            number = db.IntField(primary_key=True)
+
+        class Hotel(db.Document):
+            rooms = db.ListField(field=db.ReferenceField(document_type=Room))
+
+        rooms = [Room(number=number).save() for number in (1, 2, 3)]
+        with app.test_request_context("/"):
+            HotelForm = model_form(Hotel)
+            form = HotelForm(MultiDict({"rooms": ["1", "03"]}))
+            assert form.validate()
+            assert form.rooms.data == [rooms[0], rooms[2]]
+            assert not HotelForm(MultiDict({"rooms": ["1", "4"]})).validate()
+
+
+@pytest.mark.parametrize("value", [True, False])
+@pytest.mark.parametrize("radio", [True, False])
+def test_boolean_choices(app, db, value, radio):
+    """Any not empty string, "False" included, was saved as `True`."""
+
+    class Switch(db.Document):
+        is_on = db.BooleanField(choices=[(True, "On"), (False, "Off")])
+
+    with app.test_request_context("/"):
+        SwitchForm = model_form(Switch, field_args={"is_on": {"radio": radio}})
+        form = SwitchForm(MultiDict({"is_on": str(value)}))
+        assert form.validate()
+        assert form.save().is_on is value
+        assert f'value="{not value}"' in str(form.is_on())
+
+
+@pytest.mark.parametrize("field_type", [None, "ObjectIdField", "PointField"])
+def test_list_of_unsupported_values__is_skipped(app, db, field_type):
+    """Such field is not a reason to fail for the whole form."""
+
+    class Record(db.Document):
+        title = db.StringField()
+        values = db.ListField(field=field_type and getattr(db, field_type)())
+
+    with app.test_request_context("/"):
+        form = model_form(Record)(MultiDict({"title": "text"}))
+        assert "values" not in form
+        assert form.validate()
+        assert form.save().title == "text"
+
+
+def test_model_form_exclude__any_iterable(app, db):
+    class Person(db.Document):
+        first = db.StringField()
+        last = db.StringField()
+        age = db.IntField()
+
+    with app.test_request_context("/"):
+        for container in (list, tuple, set, iter):
+            form = model_form(Person, exclude=container(["first", "last"]))()
+            assert [field.name for field in form] == ["age"]
+
+
+def test_model_fields__not_a_document():
+    from flask_mongoengine.wtf.orm import model_fields
+
+    with pytest.raises(TypeError, match="must be a mongoengine Document"):
+        model_fields(dict)
+
+
+def test_dict_field(app, db):
+    class Record(db.Document):
+        data = db.DictField()
+
+    with app.test_request_context("/"):
+        RecordForm = model_form(Record)
+        assert RecordForm(MultiDict({"data": '{"a": 1}'})).save().data == {"a": 1}
+        for submitted, error in (
+            ("[1]", "Not a valid dictionary."),
+            ("{", "Invalid JSON data."),
+        ):
+            form = RecordForm(MultiDict({"data": submitted}))
+            assert not form.validate()
+            assert form.errors == {"data": [error]}
