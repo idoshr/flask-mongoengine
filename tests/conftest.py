@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import NoReturn
 
 import mongoengine
@@ -22,6 +22,7 @@ def session_clean_up() -> NoReturn:
     client.drop_database("flask_mongoengine_test_db")
     client.drop_database("flask_mongoengine_test_db_1")
     client.drop_database("flask_mongoengine_test_db_2")
+    client.close()
 
 
 @pytest.fixture()
@@ -72,7 +73,7 @@ def todo(db):
         title = mongoengine.StringField(max_length=60)
         text = mongoengine.StringField()
         done = mongoengine.BooleanField(default=False)
-        pub_date = mongoengine.DateTimeField(default=datetime.utcnow)
+        pub_date = mongoengine.DateTimeField(default=lambda: datetime.now(timezone.utc))
         comments = mongoengine.ListField(mongoengine.StringField())
         comment_count = mongoengine.IntField()
 

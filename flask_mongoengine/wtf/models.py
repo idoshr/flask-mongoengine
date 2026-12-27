@@ -2,7 +2,7 @@ from typing import Type, Union
 
 import mongoengine
 from flask_wtf import FlaskForm
-from flask_wtf.form import _Auto
+from flask_wtf.form import _Auto, _is_submitted
 
 
 class ModelForm(FlaskForm):
@@ -12,7 +12,9 @@ class ModelForm(FlaskForm):
 
     def __init__(self, formdata=_Auto, **kwargs):
         self.instance = kwargs.pop("instance", None) or kwargs.get("obj")
-        if self.instance and not formdata:
+        # With `_Auto` Flask-WTF reads form data from current request, if form submitted.
+        has_formdata = _is_submitted() if formdata is _Auto else formdata
+        if self.instance and not has_formdata:
             kwargs["obj"] = self.instance
         self.formdata = formdata
         super(ModelForm, self).__init__(formdata, **kwargs)

@@ -1,12 +1,14 @@
 import math
 
 from flask import abort
-from mongoengine.queryset import QuerySet
+from mongoengine.queryset.base import BaseQuerySet
 
 from flask_mongoengine.pagination.abc_pagination import ABCPagination
 
 
 class Pagination(ABCPagination):
+    max_depth = None  # For subclasses, that do not call parent __init__
+
     def __init__(
         self,
         iterable,
@@ -32,9 +34,10 @@ class Pagination(ABCPagination):
         self.iterable = iterable
         self.page = page
         self.per_page = per_page
+        self.max_depth = max_depth
         self.first_page_index = first_page_index
 
-        if isinstance(self.iterable, QuerySet):
+        if isinstance(self.iterable, BaseQuerySet):
             self.total = iterable.count()
             self.items = self.iterable.skip(
                 self.per_page * (self.page - self.first_page_index)
@@ -55,21 +58,24 @@ class Pagination(ABCPagination):
         """The total number of pages"""
         return int(math.ceil(self.total / float(self.per_page)))
 
+    def _get_page(self, iterable, page: int):
+        """Return another page with the same settings."""
+        options = {"per_page": self.per_page, "first_page_index": self.first_page_index}
+        if self.max_depth is not None:
+            # Subclasses may have own __init__ without this parameter.
+            options["max_depth"] = self.max_depth
+        return self.__class__(iterable, page=page, **options)
+
     def prev(self, error_out=False):
         """Returns a :class:`Pagination` object for the previous page."""
         assert (
             self.iterable is not None
         ), "an object is required for this method to work"
         iterable = self.iterable
-        if isinstance(iterable, QuerySet):
+        if isinstance(iterable, BaseQuerySet):
             iterable._skip = None
             iterable._limit = None
-        return self.__class__(
-            iterable,
-            page=self.page - 1,
-            per_page=self.per_page,
-            first_page_index=self.first_page_index,
-        )
+        return self._get_page(iterable, self.page - 1)
 
     @property
     def prev_num(self) -> int:
@@ -87,15 +93,10 @@ class Pagination(ABCPagination):
             self.iterable is not None
         ), "an object is required for this method to work"
         iterable = self.iterable
-        if isinstance(iterable, QuerySet):
+        if isinstance(iterable, BaseQuerySet):
             iterable._skip = None
             iterable._limit = None
-        return self.__class__(
-            iterable,
-            page=self.page + 1,
-            per_page=self.per_page,
-            first_page_index=self.first_page_index,
-        )
+        return self._get_page(iterable, self.page + 1)
 
     @property
     def has_next(self) -> bool:
@@ -104,7 +105,7 @@ class Pagination(ABCPagination):
 
     @property
     def last_page_index(self) -> int:
-        """True if a next page exists."""
+        """Number of the last page."""
         return self.pages - 1 + self.first_page_index
 
     @property
@@ -142,8 +143,8 @@ class Pagination(ABCPagination):
         last = -1 + self.first_page_index
         for num in range(self.first_page_index, self.pages + self.first_page_index):
             if (
-                num <= left_edge
-                or num > self.pages - right_edge
+                num < self.first_page_index + left_edge
+                or num > self.last_page_index - right_edge
                 or (
                     num >= self.page - left_current and num <= self.page + right_current
                 )

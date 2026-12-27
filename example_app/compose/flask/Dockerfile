@@ -1,6 +1,6 @@
-FROM python:3.7-slim as dev
+FROM python:3.14-slim AS dev
 
-ENV PYTHONUNBUFFERED 1
+ENV PYTHONUNBUFFERED=1
 RUN apt-get update && \
     apt-get install git -y --no-install-recommends && \
     rm -rf /var/lib/apt/lists/*

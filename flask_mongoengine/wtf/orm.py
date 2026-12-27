@@ -15,10 +15,13 @@ from wtforms import validators
 from flask_mongoengine.decorators import orm_deprecated
 from flask_mongoengine.wtf.fields import (
     BinaryField,
+    DateTimeTextField,
     DictField,
     ModelSelectField,
     ModelSelectMultipleField,
     NoneStringField,
+    TextNumberRange,
+    normalize_choices,
 )
 from flask_mongoengine.wtf.models import ModelForm
 
@@ -28,8 +31,14 @@ __all__ = (
 )
 
 
-@orm_deprecated
 def converts(*args):
+    """
+    Mark :class:`ModelConverter` method as converter for given field classes names.
+
+    Without deprecation warning, as executed on this module import. Any usage of
+    :class:`ModelConverter` itself will raise the warning.
+    """
+
     def _inner(func):
         func._converter_for = frozenset(args)
         return func
@@ -81,7 +90,7 @@ class ModelConverter(object):
 
     @orm_deprecated
     def _process_convert_for_choice_fields(self, field, field_class, kwargs):
-        kwargs["choices"] = field.choices
+        kwargs["choices"] = normalize_choices(field.choices)
         kwargs["coerce"] = self.coerce(field_class)
         if kwargs.pop("multiple", False):
             return f.SelectMultipleField(**kwargs)
@@ -119,9 +128,9 @@ class ModelConverter(object):
 
     @classmethod
     def _number_common(cls, model, field, kwargs):
-        if field.max_value or field.min_value:
+        if field.max_value is not None or field.min_value is not None:
             kwargs["validators"].append(
-                validators.NumberRange(max=field.max_value, min=field.min_value)
+                TextNumberRange(max=field.max_value, min=field.min_value)
             )
 
     @converts("StringField")
@@ -171,7 +180,7 @@ class ModelConverter(object):
 
     @converts("DateTimeField")
     def conv_DateTime(self, model, field, kwargs):
-        return f.DateTimeField(**kwargs)
+        return DateTimeTextField(**kwargs)
 
     @converts("DateField")
     def conv_Date(self, model, field, kwargs):

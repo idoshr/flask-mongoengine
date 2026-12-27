@@ -349,6 +349,8 @@ def test_modelradiofield(app, db):
 
         assert form.answer.type == "RadioField"
         assert form.answer.choices == choices
+        # Radio buttons are rendered in the same order and with the same labels
+        assert [(option.data, option.label.text) for option in form.answer] == choices
 
 
 def test_filefield(app, db):
@@ -554,3 +556,131 @@ def test_csrf_token(app, db):
         assert "csrf_token" in form
         assert form.validate()
         form.save()
+
+
+@pytest.mark.parametrize("submitted", ["not-an-object-id", "5f0c1c2b9d3e4f0011223344"])
+def test_modelselectfield__unknown_id_is_validation_error(app, db, submitted):
+    """Any user can submit any value, this should not be an unhandled exception."""
+
+    class Dog(db.Document):
+        name = db.StringField()
+
+    class DogOwner(db.Document):
+        dog = db.ReferenceField(document_type=Dog)
+        dogs = db.ListField(field=db.ReferenceField(document_type=Dog))
+
+    Dog(name="fido").save()
+    with app.test_request_context("/"):
+        form = model_form(DogOwner)(MultiDict({"dog": submitted, "dogs": submitted}))
+        assert not form.validate()
+        assert set(form.errors) == {"dog", "dogs"}
+
+
+def test_datetimefield__is_text_input_with_any_format(app, db):
+    class Event(db.Document):
+        at = db.DateTimeField()
+
+    with app.test_request_context("/"):
+        form = model_form(Event)(MultiDict({"at": "2026-01-02 03:04:05"}))
+        assert form.validate()
+        assert form.at.data == datetime.datetime(2026, 1, 2, 3, 4, 5)
+        assert 'type="datetime"' in form.at()
+        assert 'value="2026-01-02 03:04:05"' in form.at()
+
+        form = model_form(Event, field_args={"at": {"format": "%d/%m/%Y"}})(
+            MultiDict({"at": "02/01/2026"})
+        )
+        assert form.validate()
+        assert form.at.data == datetime.datetime(2026, 1, 2)
+
+
+def test_numbers__zero_is_valid_limit(app, db):
+    class Stock(db.Document):
+        amount = db.IntField(min_value=0)
+
+    with app.test_request_context("/"):
+        StockForm = model_form(Stock)
+        assert StockForm(MultiDict({"amount": "0"})).validate()
+        assert not StockForm(MultiDict({"amount": "-1"})).validate()
+
+
+class TestUnknownChoice:
+    """Only an empty value is a blank choice, anything else should not clear data."""
+
+    @pytest.fixture
+    def owner(self, db):
+        class Dog(db.Document):
+            name = db.StringField()
+
+        class DogOwner(db.Document):
+            dog = db.ReferenceField(document_type=Dog)
+            dogs = db.ListField(field=db.ReferenceField(document_type=Dog))
+
+        dogs = [Dog(name="fido").save(), Dog(name="rex").save()]
+        return DogOwner(dog=dogs[0], dogs=dogs).save()
+
+    @pytest.fixture
+    def OwnerForm(self, app, owner):
+        blank = {"allow_blank": True}
+        with app.test_request_context("/"):
+            yield model_form(type(owner), field_args={"dog": blank, "dogs": blank})
+
+    @pytest.mark.parametrize("unknown", ["garbage", " ", "5f0c1c2b9d3e4f0011223344"])
+    def test__error_if_blank_allowed(self, owner, OwnerForm, unknown):
+        form = OwnerForm(MultiDict({"dog": unknown, "dogs": unknown}), instance=owner)
+        assert not form.validate()
+        assert form.errors == {
+            "dog": ["Not a valid choice"],
+            "dogs": ["Not a valid choice"],
+        }
+
+    @pytest.mark.parametrize("position", [0, 1])
+    def test__multiple__one_incorrect_id(self, owner, OwnerForm, position):
+        submitted = [str(owner.dogs[0].id)]
+        submitted.insert(position, "garbage")
+        form = OwnerForm(MultiDict({"dogs": submitted}), instance=owner)
+        assert not form.validate()
+        assert set(form.errors) == {"dogs"}
+
+    def test__multiple__error_is_not_cleared_by_optional_validator(
+        self, owner, OwnerForm
+    ):
+        form = OwnerForm(MultiDict({"dogs": ["", "garbage"]}), instance=owner)
+        assert not form.validate()
+
+    def test__multiple__empty_queryset(self, owner, OwnerForm):
+        submitted = str(owner.dogs[0].id)
+        type(owner.dog).drop_collection()
+        form = OwnerForm(MultiDict({"dogs": submitted}), instance=owner)
+        assert not form.validate()
+
+    @pytest.mark.parametrize("blank", ["", "__None"])
+    def test__blank_value_clears_data(self, owner, OwnerForm, blank):
+        form = OwnerForm(MultiDict({"dog": blank, "dogs": blank}), instance=owner)
+        assert form.validate()
+        assert form.dog.data is None
+        assert form.dogs.data is None
+
+    def test__error_does_not_affect_next_processing(self, owner, OwnerForm):
+        form = OwnerForm(MultiDict({"dog": "garbage", "dogs": "garbage"}))
+        assert not form.validate()
+        dog_id = str(owner.dog.id)
+        form.process(MultiDict({"dog": dog_id, "dogs": dog_id}))
+        assert form.validate()
+        assert form.dog.data == owner.dog
+        assert form.dogs.data == [owner.dog]
+
+    def test__not_an_integer_primary_key(self, app, db):
+        class Room(db.Document):
+            number = db.IntField(primary_key=True)
+
+        class Guest(db.Document):
+            room = db.ReferenceField(document_type=Room)
+
+        Room(number=1).save()
+        with app.test_request_context("/"):
+            GuestForm = model_form(Guest, field_args={"room": {"allow_blank": True}})
+            form = GuestForm(MultiDict({"room": "first"}))
+            assert not form.validate()
+            assert form.errors == {"room": ["Not a valid choice"]}
+            assert GuestForm(MultiDict({"room": "1"})).validate()

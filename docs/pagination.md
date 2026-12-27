@@ -3,7 +3,7 @@
 `flask-mongoengine` attaches the following methods to Mongoengine's default QuerySet:
 
 * **paginate**: paginates the QuerySet. Takes two required arguments, *page* and *per_page*,
- and two optional arguments: *max_depth* and *first_page_index*.
+ and two optional arguments: *first_page_index* and *max_depth*.
 * **paginate_by_keyset**: paginates the QuerySet. Takes two required arguments,
 *per_page* and *field_filter_by*.
 * From the second page, you need the last ID of the previous page.
@@ -67,7 +67,7 @@ paginated_todos = Todo.objects.paginate_by_keyset(per_page=per_page, field_filte
 
 # PAGE 2
 paginated_todos_2 = Todo.objects.paginate_by_keyset(per_page=per_page, field_filter_by=field_filter_by,
-                                                    last_field_value='value_of last page')
+                                                    last_field_value=list(paginated_todos.items)[-1].id)
 ```
 
 ### Example 2
@@ -83,6 +83,11 @@ per_page = request.args.get('per_page', 10, type=int)
 KeysetPagination(Todo.objects, per_page=per_page, field_filter_by=field_filter_by)
 ```
 
+Values of the field should be unique, as only documents with a greater value are
+returned on the next page. MongoDB returns documents without a value first, and they
+cannot be distinguished from each other. So if there are more of them than fit on one
+page, `next()` and `prev()` raise `ValueError`.
+
 ## List field pagination
 
 List field pagination is when an API provides a key parameter that is
@@ -97,7 +102,7 @@ page = request.args.get('page', 1, type=int)
 per_page = request.args.get('per_page', 10, type=int)
 todo_id = request.args.get('todo_id', 10)
 
-todo = Todo.objects.get_or_404(_id=todo_id)
+todo = Todo.objects.get_or_404(id=todo_id)
 paginated_tags = todo.paginate_field(field_name='tags', page=page, per_page=per_page)
 ```
 
@@ -111,8 +116,8 @@ per_page = request.args.get('per_page', 10, type=int)
 todo_id = request.args.get('todo_id', 10)
 
 
-paginated_tags = Todo.paginate_field(Todo.objects, doc_id=todo_id, field_name='tags',
-                                     page=page, per_page=per_page)
+paginated_tags = Todo.objects.paginate_field(field_name='tags', doc_id=todo_id,
+                                             page=page, per_page=per_page)
 ```
 
 ## Example 3

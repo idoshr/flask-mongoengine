@@ -17,7 +17,7 @@ integration or feature.
 
 ## Supported interpreters
 
-Flask-MongoEngine supports CPython 3.7 and newer, PyPy 3.7 and newer. Language features
+Flask-MongoEngine supports CPython 3.8 and newer, PyPy 3.8 and newer. Language features
 not supported by all interpreters can not be used.
 
 ## Running tests

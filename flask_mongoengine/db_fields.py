@@ -62,6 +62,18 @@ except ImportError:  # pragma: no cover
     wtf_validators_ = None
 
 
+# First format is used for rendering, any of them is accepted in submitted data.
+# Browsers omit seconds, when they are not required by the "step" input attribute.
+_DATETIME_FORMATS = (
+    "%Y-%m-%d %H:%M:%S",
+    "%Y-%m-%dT%H:%M:%S",
+    "%Y-%m-%d %H:%M:%S.%f",
+    "%Y-%m-%dT%H:%M:%S.%f",
+    "%Y-%m-%d %H:%M",
+    "%Y-%m-%dT%H:%M",
+)
+
+
 @wtf_required
 def _setup_strings_common_validators(options: dict, obj: fields.StringField) -> dict:
     """
@@ -102,7 +114,8 @@ def _setup_numbers_common_validators(
         obj, (fields.IntField, fields.DecimalField, fields.FloatField)
     ), "Improperly configured"
 
-    if obj.min_value or obj.max_value:
+    # Zero is valid limit
+    if obj.min_value is not None or obj.max_value is not None:
         options["validators"].insert(
             0, wtf_validators_.NumberRange(min=obj.min_value, max=obj.max_value)
         )
@@ -287,13 +300,22 @@ class WtfFieldMixin:
             :func:`~flask_mongoengine.documents.WtfFormMixin.to_wtf_form`
             :attr:`fields_kwargs` parameter.
         """
-        field_kwargs = field_kwargs or {}
+        # Copy, to not modify user's data. Same settings may be used for several forms.
+        field_kwargs = dict(field_kwargs or {})
         wtf_field_kwargs = self.wtf_field_options
         wtf_field_class = (
             field_kwargs.pop("wtf_field_class", None) or self.wtf_field_class
         )
         if field_kwargs:
             wtf_field_kwargs.update(field_kwargs)
+        if "choices" in wtf_field_kwargs:
+            wtf_field_kwargs["choices"] = custom_fields.normalize_choices(
+                wtf_field_kwargs["choices"]
+            )
+        if "validators" in wtf_field_kwargs:
+            wtf_field_kwargs["validators"] = custom_fields.normalize_number_range(
+                wtf_field_class, wtf_field_kwargs["validators"]
+            )
 
         return wtf_field_class(**wtf_field_kwargs)
 
@@ -366,8 +388,8 @@ class ComplexDateTimeField(WtfFieldMixin, fields.ComplexDateTimeField):
         During WTForm generation this field uses :class:`wtforms.fields.DateTimeLocalField`
         with milliseconds accuracy. Direct microseconds not supported by browsers for
         this type of field. If exact microseconds support required, please use
-        :class:`wtforms.fields.DateTimeField` with extended text format set. Examples
-        available in example app.
+        :class:`flask_mongoengine.wtf.fields.DateTimeTextField` with extended text
+        format set. Examples available in example app.
 
         This does not affect on in database accuracy.
     """
@@ -379,12 +401,7 @@ class ComplexDateTimeField(WtfFieldMixin, fields.ComplexDateTimeField):
     def wtf_generated_options(self) -> dict:
         """Extend form date time field with milliseconds support."""
         options = super().wtf_generated_options
-        options["format"] = [
-            "%Y-%m-%d %H:%M:%S",
-            "%Y-%m-%dT%H:%M:%S",
-            "%Y-%m-%d %H:%M:%S.%f",
-            "%Y-%m-%dT%H:%M:%S.%f",
-        ]
+        options["format"] = list(_DATETIME_FORMATS)
         options["render_kw"] = {"step": "0.000001"}
 
         return options
@@ -416,12 +433,7 @@ class DateTimeField(WtfFieldMixin, fields.DateTimeField):
     def wtf_generated_options(self) -> dict:
         """Extend form date time field with milliseconds support."""
         options = super().wtf_generated_options
-        options["format"] = [
-            "%Y-%m-%d %H:%M:%S",
-            "%Y-%m-%dT%H:%M:%S",
-            "%Y-%m-%d %H:%M:%S.%f",
-            "%Y-%m-%dT%H:%M:%S.%f",
-        ]
+        options["format"] = list(_DATETIME_FORMATS)
         options["render_kw"] = {"step": "1"}
 
         return options

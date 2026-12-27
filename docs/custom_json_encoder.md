@@ -6,7 +6,10 @@ By this way you can handle encoding special object
 Examples:
 
 ```python
+from bson import Decimal128
 from flask_mongoengine.json import MongoEngineJSONProvider
+
+
 class CustomJSONEncoder(MongoEngineJSONProvider):
     @staticmethod
     def default(obj):

@@ -53,6 +53,34 @@ app.config["MONGODB_SETTINGS"] = [
 db.init_app(app)
 ```
 
+## Several applications
+
+One {class}`.MongoEngine` object can be used by several applications, for example when
+an application factory is called more than once. Mongoengine keeps only one connection
+for each ``alias`` in a process, and documents are bound to this alias. So applications
+with different databases should use different aliases:
+
+```python
+app_1.config["MONGODB_SETTINGS"] = [{"db": "project1", "alias": "project1"}]
+app_2.config["MONGODB_SETTINGS"] = [{"db": "project2", "alias": "project2"}]
+```
+
+If the application is created again only to replace the previous one, as in tests, close
+the previous connection first:
+
+```python
+import mongoengine
+
+mongoengine.disconnect()  # Or mongoengine.disconnect(alias="project1")
+app = create_app("testing")
+```
+
+```{warning}
+If the same alias is used with different settings, new settings are ignored and the
+second application works with the **database of the first one**. ``RuntimeWarning`` is
+shown in this case.
+```
+
 ## Deprecated: Passing database configuration to MongoEngine class
 
 ```{eval-rst}

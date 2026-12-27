@@ -191,23 +191,25 @@ class TestWtfFieldMixin:
         with pytest.raises(NotImplementedError):
             field.to_wtf_field(model=None, field_kwargs=None)
 
-    def test__init__method__warning__if_deprecated__validators__set(self, recwarn):
-        db_fields.WtfFieldMixin(validators=[])
-        assert str(recwarn.list[0].message) == (
+    def test__init__method__warning__if_deprecated__validators__set(self):
+        message = (
             "Passing 'validators' keyword argument to field definition is "
             "deprecated and will be removed in version 3.0.0. "
             "Please rename 'validators' to 'wtf_validators'. "
             "If both values set, 'wtf_validators' is used."
         )
+        with pytest.warns(DeprecationWarning, match=re.escape(message)):
+            db_fields.WtfFieldMixin(validators=[])
 
-    def test__init__method__warning__if_deprecated__filters__set(self, recwarn):
-        db_fields.WtfFieldMixin(filters=[])
-        assert str(recwarn.list[0].message) == (
+    def test__init__method__warning__if_deprecated__filters__set(self):
+        message = (
             "Passing 'filters' keyword argument to field definition is "
             "deprecated and will be removed in version 3.0.0. "
             "Please rename 'filters' to 'wtf_filters'. "
             "If both values set, 'wtf_filters' is used."
         )
+        with pytest.warns(DeprecationWarning, match=re.escape(message)):
+            db_fields.WtfFieldMixin(filters=[])
 
     def test__wtf_field_class__return__DEFAULT_WTF_FIELD__value_if_no_init_options_set(
         self,
@@ -946,29 +948,27 @@ class TestStringField:
         mixin_init_spy.assert_called_once()
 
     @pytest.mark.skipif(condition=wtforms_not_installed, reason="No WTF CI/CD chain")
-    def test__init__method_report_warning__if_password_keyword_setting_set(
-        self, recwarn
-    ):
-        field = db_fields.StringField(password=True)
-        assert str(recwarn.list[0].message) == (
+    def test__init__method_report_warning__if_password_keyword_setting_set(self):
+        message = (
             "Passing 'password' keyword argument to field definition is "
             "deprecated and will be removed in version 3.0.0. "
             "Please use 'wtf_field_class' parameter to specify correct field "
             "class. If both values set, 'wtf_field_class' is used."
         )
+        with pytest.warns(DeprecationWarning, match=re.escape(message)):
+            field = db_fields.StringField(password=True)
         assert issubclass(field.wtf_field_class, wtf_fields.PasswordField)
 
     @pytest.mark.skipif(condition=wtforms_not_installed, reason="No WTF CI/CD chain")
-    def test__init__method_report_warning__if_textarea_keyword_setting_set(
-        self, recwarn
-    ):
-        field = db_fields.StringField(textarea=True)
-        assert str(recwarn.list[0].message) == (
+    def test__init__method_report_warning__if_textarea_keyword_setting_set(self):
+        message = (
             "Passing 'textarea' keyword argument to field definition is "
             "deprecated and will be removed in version 3.0.0. "
             "Please use 'wtf_field_class' parameter to specify correct field "
             "class. If both values set, 'wtf_field_class' is used."
         )
+        with pytest.warns(DeprecationWarning, match=re.escape(message)):
+            field = db_fields.StringField(textarea=True)
         assert issubclass(field.wtf_field_class, wtf_fields.TextAreaField)
 
     def test__init__method_raise_error__if_password_and_keyword_setting_both_set(self):
@@ -1065,6 +1065,8 @@ class TestNumberFieldCommons:
             [-3, None, -3, None],
             [-1, -3, -1, -3],
             [3, 5, 3, 5],
+            [0, None, 0, None],
+            [None, 0, None, 0],
         ],
     )
     def test__init__method__set_number_range_validator__if_range_given(

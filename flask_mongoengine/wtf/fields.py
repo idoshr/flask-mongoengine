@@ -6,19 +6,134 @@ __all__ = [
     "ModelSelectField",
     "QuerySetSelectField",
 ]
-from typing import Callable, Optional
+from decimal import Decimal, InvalidOperation
+from types import SimpleNamespace
+from typing import Callable, Optional, SupportsFloat
 
 import wtforms
 from flask import json
+from mongoengine.errors import ValidationError as MongoValidationError
 from mongoengine.queryset import DoesNotExist
 from wtforms import fields as wtf_fields
 from wtforms import validators as wtf_validators
 from wtforms import widgets as wtf_widgets
 
+try:
+    # WTForms >= 3.3.0, where raw tuples are deprecated (removed in 3.4/4.0).
+    from wtforms.fields.choices import Choice, SelectChoice
+except ImportError:  # pragma: no cover
+    Choice = None
+    SelectChoice = None
+
 wtf_version = list(wtforms.__version__.split("."))
 new_wtf_version = (int(wtf_version[0]) >= 3 and int(wtf_version[1]) >= 1) or int(
     wtf_version[0]
 ) > 3
+
+
+if SelectChoice is not None:
+
+    class _TupleChoice(tuple, SelectChoice):
+        """
+        :class:`wtforms.fields.SelectChoice`, that is still a tuple provided by user.
+
+        Keeps working any code that expects ``(value, label)`` pairs in field choices,
+        like ``{% for value, label in form.field.choices %}`` in templates.
+        """
+
+        def __new__(cls, value, label=None, render_kw=None, optgroup=None):
+            items = (value, label) if render_kw is None else (value, label, render_kw)
+            return super().__new__(cls, items)
+
+        def __init__(self, value, label=None, render_kw=None, optgroup=None):
+            SelectChoice.__init__(self, value, label, render_kw or {}, optgroup)
+
+
+def normalize_choices(choices):
+    """
+    Convert list-like ``choices`` to the format expected by installed WTForms version.
+
+    Mongoengine allows ``choices`` to be any iterable of plain values, or of
+    ``(value, label)`` pairs. WTForms before 3.3.0 accepted the same input, newer
+    versions require :class:`wtforms.fields.SelectChoice` objects instead of pairs, and
+    fail on plain values that are not strings.
+
+    Pairs are still tuples after conversion, so they can be compared and unpacked.
+    Strings, callable, dictionary and `None` values are returned as is, same as any
+    value on WTForms before 3.3.0.
+    """
+    if (
+        SelectChoice is None
+        or choices is None
+        or callable(choices)
+        or isinstance(choices, dict)
+    ):
+        return choices
+
+    normalized = []
+    for choice in choices:
+        if isinstance(choice, (SelectChoice, Choice, str)):
+            normalized.append(choice)
+        elif isinstance(choice, (list, tuple)):
+            normalized.append(_TupleChoice(*choice))
+        else:
+            normalized.append(SelectChoice(value=choice, label=choice))
+    return normalized
+
+
+def _make_choice(value, label, selected, render_kw):
+    """Build :func:`iter_choices` item in format expected by installed WTForms."""
+    if Choice is not None:
+        return Choice(value, label, selected, render_kw)
+    if new_wtf_version:
+        return value, label, selected, render_kw
+    return value, label, selected
+
+
+class TextNumberRange(wtf_validators.NumberRange):
+    """
+    :class:`wtforms.validators.NumberRange` for form fields, that keep number as a text.
+
+    Original validator raises :class:`TypeError` on data of, for example,
+    :class:`wtforms.fields.HiddenField`. Data that is not a number is ignored.
+    """
+
+    def __call__(self, form, field):
+        if isinstance(field.data, str):
+            try:
+                number = Decimal(field.data)
+            except InvalidOperation:
+                return
+            field = SimpleNamespace(data=number, gettext=field.gettext)
+        elif field.data is not None and not isinstance(field.data, SupportsFloat):
+            return
+
+        super().__call__(form, field)
+
+
+def normalize_number_range(field_class, validators):
+    """
+    Return ``validators`` that can be used with data of the given form ``field_class``.
+
+    :class:`wtforms.validators.NumberRange` is replaced by :class:`TextNumberRange`,
+    if ``field_class`` is not one of the WTForms number fields.
+    """
+    number_fields = (
+        wtf_fields.IntegerField,
+        wtf_fields.DecimalField,
+        wtf_fields.FloatField,
+    )
+    if isinstance(field_class, type) and issubclass(field_class, number_fields):
+        return validators
+
+    return [
+        (
+            TextNumberRange(validator.min, validator.max, validator.message)
+            if type(validator) is wtf_validators.NumberRange
+            else validator
+        )
+        for validator in validators or []
+    ]
 
 
 def coerce_boolean(value: Optional[str]) -> Optional[bool]:
@@ -58,6 +173,10 @@ class QuerySetSelectField(wtf_fields.SelectFieldBase):
 
     widget = wtf_widgets.Select()
 
+    # Something was selected, but it does not exist in the queryset. Without this
+    # flag it looks the same as a blank choice, because data is `None` in both cases.
+    _is_unknown_choice = False
+
     def __init__(
         self,
         label="",
@@ -84,10 +203,9 @@ class QuerySetSelectField(wtf_fields.SelectFieldBase):
         iterable of (value, label, selected) tuples.
         """
         if self.allow_blank:
-            if new_wtf_version:
-                yield "__None", self.blank_text, self.data is None, self.render_kw or dict()
-            else:
-                yield "__None", self.blank_text, self.data is None
+            yield _make_choice(
+                "__None", self.blank_text, self.data is None, self.render_kw or {}
+            )
 
         if self.queryset is None:
             return
@@ -104,10 +222,7 @@ class QuerySetSelectField(wtf_fields.SelectFieldBase):
                 selected = obj in self.data
             else:
                 selected = self._is_selected(obj)
-            if new_wtf_version:
-                yield obj.id, label, selected, self.render_kw or {}
-            else:
-                yield obj.id, label, selected
+            yield _make_choice(obj.id, label, selected, self.render_kw or {})
 
     def process_formdata(self, valuelist):
         """
@@ -118,6 +233,7 @@ class QuerySetSelectField(wtf_fields.SelectFieldBase):
 
         :param valuelist: A list of strings to process.
         """
+        self._is_unknown_choice = False
         if not valuelist or valuelist[0] == "__None" or self.queryset is None:
             self.data = None
             return
@@ -125,8 +241,11 @@ class QuerySetSelectField(wtf_fields.SelectFieldBase):
         try:
             obj = self.queryset.get(pk=valuelist[0])
             self.data = obj
-        except DoesNotExist:
+        except (DoesNotExist, MongoValidationError, ValueError):
+            # MongoValidationError, ValueError: submitted value cannot be a primary key
+            # at all.
             self.data = None
+            self._is_unknown_choice = valuelist[0] != ""
 
     def pre_validate(self, form):
         """
@@ -134,6 +253,10 @@ class QuerySetSelectField(wtf_fields.SelectFieldBase):
 
         :param form: The form the field belongs to.
         """
+        if self._is_unknown_choice:
+            # StopValidation: other validators should not accept this as a blank value.
+            raise wtf_validators.StopValidation(self.gettext("Not a valid choice"))
+
         if (not self.allow_blank or self.data is not None) and not self.data:
             raise wtf_validators.ValidationError(self.gettext("Not a valid choice"))
 
@@ -171,14 +294,19 @@ class QuerySetSelectMultipleField(QuerySetSelectField):
         :param valuelist: A list of strings to process.
         """
 
-        if not valuelist or valuelist[0] == "__None" or not self.queryset:
+        self._is_unknown_choice = False
+        if not valuelist or valuelist[0] == "__None" or self.queryset is None:
             self.data = None
             return
 
+        valuelist = [value for value in valuelist if value != ""]
         self.queryset.rewind()
-        self.data = list(self.queryset(pk__in=valuelist))
-        if not len(self.data):
+        try:
+            self.data = list(self.queryset(pk__in=valuelist)) or None
+        except (MongoValidationError, ValueError):
+            # At least one of submitted values cannot be a primary key at all.
             self.data = None
+        self._is_unknown_choice = bool(valuelist) and self.data is None
 
     def _is_selected(self, item):
         return item in self.data if self.data else False
@@ -349,7 +477,7 @@ class MongoBooleanField(wtf_fields.SelectField):
             label=label,
             validators=validators,
             coerce=coerce,
-            choices=choices,
+            choices=normalize_choices(choices),
             validate_choice=validate_choice,
             **kwargs,
         )
@@ -426,6 +554,30 @@ class MongoFloatField(wtf_fields.FloatField):
     """
 
     widget = wtf_widgets.NumberInput(step="any")
+
+
+class _DateTimeTextInput(wtf_widgets.DateTimeLocalInput):
+    """Renders the same HTML as :class:`wtforms.widgets.DateTimeInput`."""
+
+    input_type = "datetime"
+
+
+class DateTimeTextField(wtf_fields.DateTimeLocalField):
+    """
+    Drop-in replacement for :class:`wtforms.fields.DateTimeField`.
+
+    Original class is deprecated in WTForms 3.3 and will be removed in WTForms 3.4.
+    This one keeps its behaviour: browsers show it as regular text input, so any
+    date and time :attr:`format` can be used, microseconds included.
+    """
+
+    widget = _DateTimeTextInput()
+
+    def __init__(
+        self, label=None, validators=None, format="%Y-%m-%d %H:%M:%S", **kwargs
+    ):
+        """Same parameters and defaults as :class:`wtforms.fields.DateTimeField`."""
+        super().__init__(label, validators, format=format, **kwargs)
 
 
 class MongoDictField(MongoTextAreaField):

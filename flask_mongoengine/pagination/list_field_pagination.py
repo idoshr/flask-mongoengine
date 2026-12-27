@@ -47,7 +47,11 @@ class ListFieldPagination(Pagination):
         field_attrs = {field_name: {"$slice": [start_index, per_page]}}
 
         qs = queryset(pk=doc_id)
-        self.items = getattr(qs.fields(**field_attrs).first(), field_name)
+        document = qs.fields(**field_attrs).first()
+        if document is None:
+            abort(404, "Document not found.")
+
+        self.items = getattr(document, field_name)
         self.total = total or len(
             getattr(qs.fields(**{field_name: 1}).first(), field_name)
         )
