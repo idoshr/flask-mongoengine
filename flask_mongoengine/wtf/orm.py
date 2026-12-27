@@ -22,7 +22,7 @@ from flask_mongoengine.wtf.fields import (
     NoneStringField,
     TextNumberRange,
     coerce_boolean,
-    normalize_choices,
+    normalize_choices_options,
 )
 from flask_mongoengine.wtf.models import ModelForm
 
@@ -91,8 +91,9 @@ class ModelConverter(object):
 
     @orm_deprecated
     def _process_convert_for_choice_fields(self, field, field_class, kwargs):
-        kwargs["choices"] = normalize_choices(field.choices)
+        kwargs["choices"] = field.choices
         kwargs["coerce"] = self.coerce(field_class)
+        kwargs = normalize_choices_options(kwargs)
         if kwargs.pop("multiple", False):
             return f.SelectMultipleField(**kwargs)
         if kwargs.pop("radio", False):

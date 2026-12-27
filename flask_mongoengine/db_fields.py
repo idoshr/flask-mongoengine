@@ -44,8 +44,9 @@ __all__ = [
 ]
 import decimal
 import inspect
+import sys
 import warnings
-from typing import Callable, Iterable, List, Optional, Type, Union
+from typing import Callable, Iterable, List, Mapping, Optional, Type, Union
 
 from bson import ObjectId
 from mongoengine import fields
@@ -75,6 +76,21 @@ _DATETIME_FORMATS = (
 )
 
 
+def _get_parameters(function: Callable) -> Mapping[str, inspect.Parameter]:
+    """
+    Return parameters of the ``function``, without evaluation of its annotations.
+
+    Since Python 3.14 this happens only on request, so annotations may use names that
+    do not exist, for example imported only for type checkers.
+    """
+    options = {}
+    if sys.version_info >= (3, 14):
+        from annotationlib import Format
+
+        options["annotation_format"] = Format.FORWARDREF
+    return inspect.signature(function, **options).parameters
+
+
 def _is_option_supported(field_class: Type, option: str) -> Optional[bool]:
     """
     Check that form field class can be created with the given keyword argument.
@@ -85,7 +101,7 @@ def _is_option_supported(field_class: Type, option: str) -> Optional[bool]:
     for cls in getattr(field_class, "__mro__", ()):
         if "__init__" not in vars(cls):
             continue
-        parameters = inspect.signature(cls.__init__).parameters
+        parameters = _get_parameters(cls.__init__)
         if option in parameters:
             return True
         if not any(p.kind is p.VAR_KEYWORD for p in parameters.values()):
@@ -106,16 +122,18 @@ def _drop_unsupported_options(
 
     :param user_options: Names of options set by user, these are never removed.
     """
+    generated = options.keys() - set(user_options)
     unsupported = {
         option
-        for option in ("format", "null")
+        for option in generated & {"format", "null"}
         if _is_option_supported(field_class, option) is False
     }
     # WTForms raises an exception if both are set.
-    if options.get("use_locale") or not _is_option_supported(field_class, "places"):
+    if "places" in generated and (
+        options.get("use_locale") or not _is_option_supported(field_class, "places")
+    ):
         unsupported.add("places")
 
-    unsupported.difference_update(user_options)
     return {key: value for key, value in options.items() if key not in unsupported}
 
 
@@ -359,9 +377,7 @@ class WtfFieldMixin:
             user_options={*field_kwargs, *(self.wtf_options or {})},
         )
         if "choices" in wtf_field_kwargs:
-            wtf_field_kwargs["choices"] = custom_fields.normalize_choices(
-                wtf_field_kwargs["choices"]
-            )
+            wtf_field_kwargs = custom_fields.normalize_choices_options(wtf_field_kwargs)
         if "validators" in wtf_field_kwargs:
             wtf_field_kwargs["validators"] = custom_fields.normalize_number_range(
                 wtf_field_class, wtf_field_kwargs["validators"]

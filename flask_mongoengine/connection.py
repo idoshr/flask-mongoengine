@@ -150,10 +150,26 @@ def create_connections(config: dict, shared_aliases: Iterable[str] = ()):
             "alias",
             mongoengine.DEFAULT_CONNECTION_NAME,
         )
-        connection_setting.setdefault(
-            "uuidRepresentation",
-            _get_uri_uuid_representation(connection_setting.get("host")) or "standard",
-        )
+        if "uuidRepresentation" not in connection_setting:
+            uuid_representation = (
+                _get_uri_uuid_representation(connection_setting.get("host"))
+                or "standard"
+            )
+            connection_setting["uuidRepresentation"] = uuid_representation
+            if uuid_representation != "standard":
+                warnings.warn(
+                    (
+                        f"uuidRepresentation '{uuid_representation}' from the URI of "
+                        f"'{alias}' connection is used. Previous versions of "
+                        "flask-mongoengine ignored it and stored UUIDs as 'standard', "
+                        "such values cannot be found with another representation. Set "
+                        "'uuidRepresentation' in MONGODB_SETTINGS to 'standard' if "
+                        "database contains them, or to "
+                        f"'{uuid_representation}' to hide this warning."
+                    ),
+                    UserWarning,
+                    stacklevel=3,
+                )
         try:
             connections[alias] = mongoengine.connect(**connection_setting)
         except ConnectionFailure:

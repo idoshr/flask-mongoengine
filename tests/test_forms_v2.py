@@ -1,13 +1,16 @@
 """Integration tests for new WTForms generation in Flask-Mongoengine 2.0."""
 
 import json
+import re
 import subprocess
 import sys
+import uuid
 from datetime import datetime
 from decimal import Decimal
 from enum import Enum
 
 import pytest
+from bson import ObjectId
 from bson.json_util import RELAXED_JSON_OPTIONS
 from markupsafe import Markup
 from werkzeug.datastructures import MultiDict
@@ -19,6 +22,7 @@ from wtforms import fields as wtf_fields  # noqa
 from wtforms import widgets as wtf_widgets  # noqa
 
 from flask_mongoengine.wtf import fields as mongo_fields  # noqa
+from flask_mongoengine.wtf import model_form  # noqa
 
 
 @pytest.fixture()
@@ -37,12 +41,16 @@ def local_app(app):
         ("None", None),
         ("null", None),
         (None, None),
+        (0, False),
+        ("0", False),
         ("no", False),
         ("N", False),
         ("n", False),
         ("false", False),
         ("False", False),
         (False, False),
+        (1, True),
+        ("1", True),
         ("yes", True),
         ("y", True),
         ("true", True),
@@ -53,9 +61,10 @@ def test_coerce_boolean__return_correct_value(value, expected_value):
     assert mongo_fields.coerce_boolean(value) == expected_value
 
 
-def test_coerce_boolean__raise_on_unexpected_value():
+@pytest.mark.parametrize("value", ["some", "2", 2, -1])
+def test_coerce_boolean__raise_on_unexpected_value(value):
     with pytest.raises(ValueError) as error:
-        mongo_fields.coerce_boolean("some")
+        mongo_fields.coerce_boolean(value)
     assert str(error.value) == "Unexpected string value."
 
 
@@ -826,7 +835,10 @@ class TestDateTimeMilliseconds:
         ["format", "expected"],
         [
             ("%Y-%m-%dT%H:%M", "2020-01-02T03:04"),
-            ("%Y-%m-%dT%H:%M:%S", "2020-01-02T03:04:05.678"),
+            # Milliseconds would not be accepted back
+            ("%Y-%m-%dT%H:%M:%S", "2020-01-02T03:04:05"),
+            (["%Y-%m-%dT%H:%M:%S", "%Y-%m-%d %H:%M:%S.%f"], "2020-01-02T03:04:05"),
+            (["%Y-%m-%dT%H:%M:%S", "%Y-%m-%dT%H:%M:%S.%f"], "2020-01-02T03:04:05.678"),
             ("%Y-%m-%dT%H:%M:%S.%f", "2020-01-02T03:04:05.678912"),
         ],
     )
@@ -843,6 +855,29 @@ class TestDateTimeMilliseconds:
         form_data = MultiDict({"value": "2020-01-02T03:04:05.1"})
         options = {"render_kw": {"step": "0.001"}}
         assert self._render(db, form_data, wtf_options=options) == form_data["value"]
+
+    @pytest.mark.parametrize("field_class", ["DateTimeField", "ComplexDateTimeField"])
+    @pytest.mark.parametrize(
+        "format",
+        [None, "%Y-%m-%dT%H:%M:%S", "%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S.%f"],
+    )
+    def test__rendered_value_is_accepted(self, local_app, db, field_class, format):
+        options = {"render_kw": {"step": "0.001"}}
+        if format:
+            options["format"] = format
+        if field_class == "ComplexDateTimeField":
+            del options["render_kw"]  # Already set by default
+
+        class Record(db.Document):
+            value = getattr(db, field_class)(wtf_options=options)
+
+        RecordForm = Record.to_wtf_form()
+        rendered = RecordForm(None, obj=Record(value=self.VALUE)).value._value()
+        form = RecordForm(MultiDict({"value": rendered}))
+        assert form.validate(), form.errors
+        assert form.value.data.replace(microsecond=0) == self.VALUE.replace(
+            microsecond=0
+        )
 
 
 class TestBooleanChoices:
@@ -876,6 +911,135 @@ class TestBooleanChoices:
             is_on = db.BooleanField(choices=[True, False])
 
         assert not Switch.to_wtf_form()(MultiDict({"is_on": "maybe"})).validate()
+
+    @staticmethod
+    def _get_options(html):
+        """Return ``{label: (submitted value, is selected)}`` of rendered <select>."""
+        return {
+            label: (
+                # Browser submits a label, if there is no value
+                (
+                    re.search('value="([^"]*)"', attributes)[1]
+                    if "value=" in attributes
+                    else label
+                ),
+                "selected" in attributes,
+            )
+            for attributes, label in re.findall("<option([^>]*)>([^<]*)<", html)
+        }
+
+    @pytest.fixture(params=["to_wtf_form", "model_form"])
+    def make_form(self, request):
+        if request.param == "to_wtf_form":
+            return lambda model: model.to_wtf_form()
+
+        def _make_form(model):
+            with pytest.warns(DeprecationWarning):
+                return model_form(model)
+
+        return _make_form
+
+    @pytest.mark.parametrize(
+        ["choices", "labels"],
+        [
+            ([(1, "Yes"), (0, "No")], {"Yes": True, "No": False}),
+            ([1, 0], {"1": True, "0": False}),
+            ([None, True, False], {"None": None, "True": True, "False": False}),
+            ([True, False, None], {"None": None, "True": True, "False": False}),
+            (
+                [(None, "?"), (True, "Yes"), (False, "No")],
+                {"?": None, "Yes": True, "No": False},
+            ),
+        ],
+    )
+    def test__stored_value_is_selected_and_accepted(
+        self, local_app, db, make_form, choices, labels
+    ):
+        class Switch(db.Document):
+            is_on = db.BooleanField(choices=choices, null=True)
+
+        SwitchForm = make_form(Switch)
+        for selected, value in labels.items():
+            if value is not None:  # Nothing is stored otherwise
+                form = SwitchForm(None, obj=Switch(is_on=value))
+                options = self._get_options(form.is_on())
+                assert set(options) == set(labels)
+                assert [k for k, v in options.items() if v[1]] == [selected]
+
+            options = self._get_options(SwitchForm().is_on())
+            form = SwitchForm(MultiDict({"is_on": options[selected][0]}))
+            assert form.validate(), form.errors
+            assert form.is_on.data is value
+
+    @pytest.mark.parametrize("option", ["field", "wtf_options", "fields_kwargs"])
+    @pytest.mark.parametrize("value", [True, False])
+    def test__bool_as_coerce(self, local_app, db, option, value):
+        """``bool("False")`` is `True`, so it cannot be used for submitted data."""
+        choices = [(True, "On"), (False, "Off")]
+        kwargs, fields_kwargs = {}, None
+        if option == "field":
+            kwargs = {"choices": choices, "wtf_choices_coerce": bool}
+        elif option == "wtf_options":
+            kwargs = {"wtf_options": {"choices": iter(choices), "coerce": bool}}
+        else:
+            fields_kwargs = {"is_on": {"choices": choices, "coerce": bool}}
+
+        class Switch(db.Document):
+            is_on = db.BooleanField(**kwargs)
+
+        SwitchForm = Switch.to_wtf_form(fields_kwargs=fields_kwargs)
+        options = self._get_options(SwitchForm(None, obj=Switch(is_on=value)).is_on())
+        assert options["On"][1] is value
+        assert options["Off"][1] is not value
+
+        form = SwitchForm(MultiDict({"is_on": options["On" if value else "Off"][0]}))
+        assert form.validate(), form.errors
+        assert form.is_on.data is value
+
+    @pytest.mark.skipif(
+        mongo_fields.SelectChoice is None, reason="Requires WTForms 3.3 or newer"
+    )
+    def test__bool_as_coerce__choice_objects(self, local_app):
+        class SwitchForm(FlaskForm):
+            is_on = mongo_fields.MongoBooleanField(
+                coerce=bool,
+                choices=[
+                    mongo_fields.SelectChoice(True, "On"),
+                    mongo_fields.SelectChoice(False, "Off"),
+                ],
+            )
+
+        options = self._get_options(SwitchForm(data={"is_on": False}).is_on())
+        assert options == {"On": ("True", False), "Off": ("False", True)}
+        form = SwitchForm(MultiDict({"is_on": "False"}))
+        assert form.validate(), form.errors
+        assert form.is_on.data is False
+
+    def test__bool_as_coerce__without_boolean_choices(self, local_app, db):
+        """Correct usage, should not be changed."""
+
+        class Switch(db.Document):
+            is_on = db.BooleanField(
+                wtf_options={"choices": [("1", "On"), ("", "Off")], "coerce": bool}
+            )
+
+        SwitchForm = Switch.to_wtf_form()
+        options = self._get_options(SwitchForm(None, obj=Switch(is_on=False)).is_on())
+        assert options == {"On": ("1", False), "Off": ("", True)}
+        assert SwitchForm(MultiDict({"is_on": ""})).is_on.data is False
+
+    @pytest.mark.parametrize("coerce", [int, {True: 1, False: 0}.__getitem__])
+    @pytest.mark.parametrize("value", [True, False])
+    def test__coerce_without_support_of_strings(self, local_app, db, coerce, value):
+        class Switch(db.Document):
+            is_on = db.BooleanField(
+                choices=[(True, "On"), (False, "Off")], wtf_choices_coerce=coerce
+            )
+
+        form = Switch.to_wtf_form()(None, obj=Switch(is_on=value))
+        options = self._get_options(form.is_on())
+        assert options["On"][1] is value
+        assert options["Off"][1] is not value
 
 
 def test__normalize_choices__one_time_iterator():
@@ -964,6 +1128,88 @@ class TestSelectFieldQueryset:
             tag = field_class(queryset=Tag.objects(name="first"), label_attr="name")
 
         assert ">first</option>" in TagForm().tag()
+
+
+class TestSelectMultipleFieldPrimaryKey:
+    """Submitted text should be compared with any type of the primary key."""
+
+    @pytest.fixture(params=["object_id", "int", "string", "uuid", "ref", "dbref"])
+    def Item(self, request, db):
+        class User(db.Document):
+            name = db.StringField()
+
+            def __str__(self):
+                return str(self.pk)
+
+        fields = {
+            "object_id": lambda: db.ObjectIdField(primary_key=True, default=ObjectId),
+            "int": lambda: db.IntField(primary_key=True),
+            "string": lambda: db.StringField(primary_key=True),
+            "uuid": lambda: db.UUIDField(primary_key=True, default=uuid.uuid4),
+            "ref": lambda: db.ReferenceField(document_type=User, primary_key=True),
+            "dbref": lambda: db.ReferenceField(
+                document_type=User, primary_key=True, dbref=True
+            ),
+        }
+        values = {
+            "int": lambda number: number,
+            "string": lambda number: f"key {number}",
+            "ref": lambda number: User(name=str(number)).save(),
+            "dbref": lambda number: User(name=str(number)).save(),
+        }
+
+        class Item(db.Document):
+            key = fields[request.param]()
+
+        make_value = values.get(request.param)
+        for number in range(3):
+            Item(**({"key": make_value(number)} if make_value else {})).save(
+                force_insert=True
+            )
+        return Item
+
+    def test__validation(self, local_app, Item):
+        class ItemForm(FlaskForm):
+            items = mongo_fields.QuerySetSelectMultipleField(
+                queryset=Item.objects, label_modifier=lambda item: "label"
+            )
+
+        keys = re.findall('value="([^"]+)"', ItemForm().items())
+        assert len(set(keys)) == 3
+
+        form = ItemForm(MultiDict([("items", key) for key in keys[:2]]))
+        assert form.validate(), form.errors
+        assert {str(item.pk) for item in form.items.data} == set(keys[:2])
+
+        Item.objects(pk=keys[0]).delete()
+        assert not ItemForm(MultiDict([("items", key) for key in keys[:2]])).validate()
+        assert ItemForm(MultiDict({"items": keys[1]})).validate()
+
+
+@pytest.mark.skipif(sys.version_info < (3, 14), reason="Annotations are evaluated")
+class TestAnnotationsWithUnknownNames:
+    """Names may be imported only for type checkers, see PEP 649."""
+
+    def test__custom_field_class(self, local_app, db):
+        class AnnotatedField(wtf_fields.StringField):
+            def __init__(
+                self, label=None, validators: Unknown = None, **kwargs  # noqa: F821
+            ):
+                super().__init__(label, validators, **kwargs)
+
+        class AnnotatedDateField(wtf_fields.DateField):
+            def __init__(self, *args: Unknown.name | None, **kwargs):  # noqa: F821
+                super().__init__(*args, **kwargs)
+
+        class Record(db.Document):
+            text = db.StringField(wtf_field_class=AnnotatedField)
+            date = db.DateField(wtf_field_class=AnnotatedDateField)
+            number = db.DecimalField(wtf_field_class=AnnotatedField)
+
+        form = Record.to_wtf_form()(text="value")
+        assert 'value="value"' in form.text()
+        assert type(form.date) is AnnotatedDateField
+        assert type(form.number) is AnnotatedField
 
 
 class TestTextFields:

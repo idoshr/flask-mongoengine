@@ -1,5 +1,6 @@
 """Flask application JSON extension functions."""
 
+import functools
 import inspect
 from functools import lru_cache
 
@@ -8,6 +9,7 @@ from flask import Flask
 from mongoengine.base import BaseDocument
 from mongoengine.queryset.base import BaseQuerySet
 from pymongo.command_cursor import CommandCursor
+from werkzeug.utils import cached_property
 
 # BaseQuerySet covers both QuerySet and QuerySetNoCache.
 _MONGO_TYPES = (BaseDocument, BaseQuerySet, CommandCursor, DBRef, ObjectId)
@@ -85,7 +87,8 @@ def _update_json_provider(superclass):
         class MongoEngineJSONProvider(superclass):
             """A JSON Provider update for Flask 2.2.0+"""
 
-            default = staticmethod(_extend_default(superclass.default))
+            # Parent method is not stored, as application may replace it later.
+            default = staticmethod(_extend_default(lambda obj: superclass.default(obj)))
 
     else:
         # Flask calls `self.default`, so regular method is also correct there.
@@ -101,6 +104,52 @@ def _update_json_provider(superclass):
     return MongoEngineJSONProvider
 
 
+def _create_json_provider(provider_class, app):
+    """
+    Return ``provider_class`` object, created in the same way as Flask does this.
+
+    :returns: `None` if class requires more parameters, so only user can create it.
+    """
+    try:
+        return provider_class(app)
+    except TypeError:
+        return None
+
+
+def _get_user_settings(current, app, provider):
+    """
+    Return attributes of ``current`` provider, that should be set to the new one.
+
+    These are attributes changed after creation of the object. All other ones are already
+    set by ``__init__`` of the new ``provider``, and should not be replaced: any object
+    stored there may use ``default`` method of the provider, that created it.
+    """
+    settings = {
+        name: value
+        for name, value in vars(current).items()
+        # Not a setting, new provider should calculate its own value.
+        if not isinstance(
+            inspect.getattr_static(type(current), name, None),
+            (functools.cached_property, cached_property),
+        )
+    }
+    original = _create_json_provider(type(current), app)
+    if original is None:
+        return settings
+
+    created, original = vars(provider), vars(original)
+    return {
+        name: value
+        for name, value in settings.items()
+        if name not in original
+        or (
+            value != original[name]
+            # Otherwise value is unique for each provider, and cannot be compared.
+            and (name not in created or created[name] == original[name])
+        )
+    }
+
+
 def _override_json_provider(app):
     """
     Replace :attr:`app.json` with the same provider, that also supports Mongo objects.
@@ -112,16 +161,17 @@ def _override_json_provider(app):
     current = app.json
     if type(current) is type(app).json_provider_class:
         # Created by Flask itself, before user was able to replace the class.
-        provider = _update_json_provider(app.json_provider_class)(app)
+        provider_class = _update_json_provider(app.json_provider_class)
     else:
-        # Without __init__ call, as it may have any additional parameters.
         provider_class = _update_json_provider(type(current))
+
+    provider = _create_json_provider(provider_class, app)
+    if provider is None:
         provider = provider_class.__new__(provider_class)
 
-    settings = dict(vars(current))
-    if "default" in settings:
-        settings["default"] = _extend_default(settings["default"])
-    vars(provider).update(settings)
+    vars(provider).update(_get_user_settings(current, app, provider))
+    if "default" in vars(provider):
+        provider.default = _extend_default(provider.default)
 
     app.json_provider_class = type(provider)
     app.json = provider

@@ -1,11 +1,14 @@
 """Extension of app JSON capabilities."""
 
+import functools
+import json
 import subprocess
 import sys
 
 import flask
 import mongoengine
 import pytest
+import werkzeug.utils
 from bson import DBRef, Decimal128
 
 from flask_mongoengine import MongoEngine
@@ -236,6 +239,113 @@ class TestUserProviderIsKept:
         init()
         with app.test_request_context("/"):
             assert flask.render_template_string("{{ 1|tojson }}") == "custom"
+
+    @pytest.mark.parametrize("setup", ["class_and_object", "object", "flask_subclass"])
+    def test__encoder_created_by_provider(self, app, document, setup):
+        """Method ``default`` may be already used by objects created in ``__init__``."""
+
+        class CustomProvider(flask.json.provider.DefaultJSONProvider):
+            def __init__(self, app):
+                super().__init__(app)
+                self.indent = None
+                self.names = {}
+                self._encoder = json.JSONEncoder(default=self.default)
+
+            def dumps(self, obj, **kwargs):
+                self._encoder.indent = self.indent
+                return self._encoder.encode(obj)
+
+        if setup == "flask_subclass":
+
+            class CustomFlask(flask.Flask):
+                json_provider_class = CustomProvider
+
+            app = CustomFlask(__name__)
+        else:
+            if setup == "class_and_object":
+                app.json_provider_class = CustomProvider
+            app.json = CustomProvider(app)
+
+        app.config["MONGODB_SETTINGS"] = {"db": "flask_mongoengine_test_db"}
+        app.json.indent = 1
+        app.json.names["a"] = "b"
+        app.json.added = "value"
+        MongoEngine(app)
+
+        assert app.json.dumps([document]) == '[\n {\n  "title": "text"\n }\n]'
+        assert app.json.names == {"a": "b"}
+        assert app.json.added == "value"
+
+    @pytest.mark.parametrize("decorator", [functools, werkzeug.utils])
+    def test__encoder_cached_by_provider(self, app, init, document, decorator):
+        class CustomProvider(flask.json.provider.DefaultJSONProvider):
+            @decorator.cached_property
+            def encoder(self):
+                return json.JSONEncoder(default=self.default)
+
+            def dumps(self, obj, **kwargs):
+                return self.encoder.encode(obj)
+
+        app.json = CustomProvider(app)
+        assert app.json.dumps([1]) == "[1]"
+        assert init().dumps(document) == '{"title": "text"}'
+
+    def test__default_function_set_by_provider(self, app, init, document):
+        class CustomProvider(flask.json.provider.DefaultJSONProvider):
+            def __init__(self, app):
+                super().__init__(app)
+                self.default = lambda obj: f"<{type(obj).__name__}>"
+
+        app.json = CustomProvider(app)
+        provider = init()
+        assert provider.dumps([object(), document]) == '["<object>", {"title": "text"}]'
+
+    def test__class_replaced_without_object(self, app, init, document):
+        """Settings of the object, already created by Flask, are not lost."""
+
+        class CustomProvider(flask.json.provider.DefaultJSONProvider):
+            def __init__(self, app):
+                super().__init__(app)
+                self.compact = True
+
+        app.json.sort_keys = False
+        app.json_provider_class = CustomProvider
+        provider = init()
+        assert isinstance(provider, CustomProvider)
+        assert provider.compact is True
+        assert (
+            provider.dumps({"b": document, "a": 1})
+            == '{"b": {"title": "text"}, "a": 1}'
+        )
+
+    @pytest.mark.parametrize("is_static", [True, False])
+    def test__default_of_parent_class_replaced_later(
+        self, app, init, document, monkeypatch, is_static
+    ):
+        from flask_mongoengine.json import MongoEngineJSONProvider
+
+        def default(*args):
+            return f"<{type(args[-1]).__name__}>"
+
+        class CustomProvider(flask.json.provider.DefaultJSONProvider):
+            if not is_static:
+
+                def default(self, obj):
+                    raise NotImplementedError
+
+        app.json = CustomProvider(app)
+        provider = init()
+        expected = '["<object>", {"title": "text"}]'
+
+        parent = (
+            flask.json.provider.DefaultJSONProvider if is_static else CustomProvider
+        )
+        monkeypatch.setattr(
+            parent, "default", staticmethod(default) if is_static else default
+        )
+        assert provider.dumps([object(), document]) == expected
+        if is_static:
+            assert MongoEngineJSONProvider(app).dumps([object(), document]) == expected
 
     def test__documentation_example(self, app, init, document):
         from flask_mongoengine.json import MongoEngineJSONProvider

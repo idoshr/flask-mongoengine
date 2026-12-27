@@ -1,4 +1,5 @@
 import uuid
+import warnings
 
 import mongoengine
 import pytest
@@ -546,7 +547,33 @@ class TestUuidRepresentation:
         ],
     )
     def test__uri_option_is_used(self, connect, settings, expected):
-        assert connect(**settings).codec_options.uuid_representation == expected
+        """Stored data may become unavailable, so changed value is never silent."""
+        with warnings.catch_warnings(record=True) as messages:
+            warnings.simplefilter("always")
+            client = connect(**settings)
+
+        assert client.codec_options.uuid_representation == expected
+        messages = [
+            str(message.message)
+            for message in messages
+            if "uuidRepresentation" in str(message.message)
+        ]
+        assert len(messages) == (0 if expected == STANDARD else 1)
+
+    def test__uri_option_is_used__warning(self, connect):
+        uri = self.URI.replace("//", "//user:password@", 1)
+        with pytest.warns(UserWarning, match="'pythonLegacy'") as messages:
+            connect(host=f"{uri}?uuidRepresentation=pythonLegacy&connect=false")
+        text = "".join(str(message.message) for message in messages)
+        assert "password" not in text
+
+    def test__same_separate_setting__no_warning(self, connect, recwarn):
+        client = connect(
+            host=f"{self.URI}?uuidRepresentation=pythonLegacy",
+            uuidRepresentation="pythonLegacy",
+        )
+        assert client.codec_options.uuid_representation == PYTHON_LEGACY
+        assert not [m for m in recwarn if "uuidRepresentation" in str(m.message)]
 
     def test__stored_documents_are_available(self, app, connect):
         value = uuid.uuid4()
@@ -558,7 +585,8 @@ class TestUuidRepresentation:
             collection.drop()
             collection.insert_one({"serial": value})
 
-            connect(host=f"{self.URI}?uuidRepresentation=pythonLegacy")
+            with pytest.warns(UserWarning, match="uuidRepresentation"):
+                connect(host=f"{self.URI}?uuidRepresentation=pythonLegacy")
 
             class Device(mongoengine.Document):
                 serial = mongoengine.UUIDField()

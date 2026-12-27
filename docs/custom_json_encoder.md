@@ -36,3 +36,7 @@ provider, and all its settings are kept:
 app.json.sort_keys = False
 db = MongoEngine(app)
 ```
+
+For this, a new provider is created with the application as the only argument, and
+attributes changed by you are copied to it. If the class of your provider requires more
+arguments, all attributes are copied, and its `__init__` method is not called.
