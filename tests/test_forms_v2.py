@@ -473,6 +473,47 @@ class TestChoices:
         assert '<option value="">Not selected</option>' in form.agree()
         assert '<option selected value="yes">Positive</option>' in form.agree()
 
+    @pytest.mark.parametrize("field_name", ["kind", "flag"])
+    def test__pairs_can_be_used_as_tuples(self, local_app, db, field_name):
+        """Templates and custom widgets use choices as ``(value, label)`` pairs."""
+        pairs = [("yes", "Positive"), ("no", "Negative")]
+
+        class Model(db.Document):
+            kind = db.StringField(choices=pairs)
+            flag = db.BooleanField(wtf_options={"choices": pairs})
+
+        with local_app.test_request_context("/"):
+            choices = Model.to_wtf_form()()[field_name].choices
+
+        assert choices == pairs
+        assert [f"{value}={label}" for value, label in choices] == [
+            "yes=Positive",
+            "no=Negative",
+        ]
+        assert dict(choices) == dict(pairs)
+        assert choices[0][1] == "Positive"
+
+    def test__string_choices_are_not_changed(self, local_app, db):
+        class Model(db.Document):
+            kind = db.StringField(choices=["a", "b"])
+
+        with local_app.test_request_context("/"):
+            form = Model.to_wtf_form()(kind="b")
+            assert form.kind.choices == ["a", "b"]
+            assert '<option selected value="b">b</option>' in form.kind()
+            assert form.validate()
+
+    def test__render_kw_in_choices(self, local_app, db):
+        class Model(db.Document):
+            kind = db.StringField(choices=["a", "b"])
+
+        options = {"kind": {"choices": [("a", "A", {"class": "red"}), ("b", "B")]}}
+        with local_app.test_request_context("/"):
+            FormClass = Model.to_wtf_form(fields_kwargs=options)
+            if not mongo_fields.new_wtf_version:  # pragma: no cover
+                pytest.skip("Not supported by installed WTForms")
+            assert '<option class="red" value="a">A</option>' in FormClass().kind()
+
     def test__normalize_choices__keep_values_supported_by_all_versions(self):
         def get_choices():
             return ["a"]
@@ -545,3 +586,84 @@ class TestModelForm:
         for _ in range(2):
             form = type(note).to_wtf_form(fields_kwargs=fields_kwargs)()
             assert type(form.title) is wtf_fields.HiddenField
+
+
+class TestNumberLimits:
+    """Form field class can be replaced with the one that keeps number as a text."""
+
+    @pytest.fixture(params=["HiddenField", "StringField", "MongoHiddenField"])
+    def text_field_class(self, request):
+        return getattr(wtf_fields, request.param, None) or getattr(
+            mongo_fields, request.param
+        )
+
+    @pytest.mark.parametrize("number_class", ["IntField", "FloatField", "DecimalField"])
+    @pytest.mark.parametrize(
+        ("limits", "submitted", "is_valid"),
+        [
+            ({"min_value": 0}, "5", True),
+            ({"min_value": 0}, "0", True),
+            ({"min_value": 0}, "-1", False),
+            ({"max_value": 0}, "1", False),
+            ({"min_value": 1, "max_value": 10}, "7", True),
+            ({"min_value": 1, "max_value": 10}, "11", False),
+            ({"min_value": 0}, "", True),
+            ({"min_value": 0}, "not a number", True),
+        ],
+    )
+    def test__text_form_field(
+        self, local_app, db, text_field_class, number_class, limits, submitted, is_valid
+    ):
+        class Item(db.Document):
+            amount = getattr(db, number_class)(**limits)
+
+        ItemForm = Item.to_wtf_form(
+            fields_kwargs={"amount": {"wtf_field_class": text_field_class}}
+        )
+        with local_app.test_request_context("/"):
+            form = ItemForm(MultiDict({"amount": submitted}))
+            assert form.validate() is is_valid
+            assert form.amount.data == (submitted or form.amount.data)
+
+    def test__data_is_not_a_number(self, local_app, db):
+        class ListField(wtf_fields.StringField):
+            def process_formdata(self, valuelist):
+                self.data = valuelist
+
+        class Item(db.Document):
+            amount = db.IntField(min_value=0)
+
+        ItemForm = Item.to_wtf_form(
+            fields_kwargs={"amount": {"wtf_field_class": ListField}}
+        )
+        with local_app.test_request_context("/"):
+            assert ItemForm(MultiDict({"amount": "1"})).validate()
+
+    def test__number_form_field_keeps_original_validator(self, local_app, db):
+        class Item(db.Document):
+            amount = db.IntField(min_value=0)
+
+        with local_app.test_request_context("/"):
+            form = Item.to_wtf_form()(MultiDict({"amount": "-1"}))
+            validators = [type(validator) for validator in form.amount.validators]
+            assert wtforms.validators.NumberRange in validators
+            assert not form.validate()
+
+    def test__user_validators_are_not_modified(self, local_app, db):
+        validators = [wtforms.validators.NumberRange(min=3)]
+
+        class Item(db.Document):
+            amount = db.IntField()
+
+        with local_app.test_request_context("/"):
+            form = Item.to_wtf_form(
+                fields_kwargs={
+                    "amount": {
+                        "wtf_field_class": wtf_fields.HiddenField,
+                        "validators": validators,
+                    }
+                }
+            )(MultiDict({"amount": "2"}))
+            assert not form.validate()
+            assert form.amount.errors == ["Number must be at least 3."]
+        assert type(validators[0]) is wtforms.validators.NumberRange

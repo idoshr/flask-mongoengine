@@ -1,4 +1,6 @@
 import copy
+import uuid
+from datetime import datetime
 
 import flask
 import pytest
@@ -301,3 +303,138 @@ def test_iter_pages__same_edges_for_any_first_page_index(
 def test_list_field_pagination__unknown_document(app, todo):
     with pytest.raises(NotFound):
         ListFieldPagination(todo.objects, ObjectId(), "comments", 1, 10)
+
+
+@pytest.mark.parametrize("field_name", ["_id", "id", "pk", "title", "text"])
+def test_keyset_pagination__as_pymongo(app, db, field_name):
+    """Documents are dictionaries with database names of fields in this case."""
+
+    class Note(db.Document):
+        title = db.StringField()
+        text = db.StringField(db_field="t")
+
+    for i in range(12):
+        Note(title=f"{i:02}", text=f"{i:02}").save()
+
+    paginator = KeysetPagination(
+        Note.objects.as_pymongo(), per_page=5, field_filter_by=field_name
+    )
+    pages = [[item["title"] for item in page.items] for page in paginator]
+
+    assert [len(page) for page in pages] == [5, 5, 2]
+    assert sum(pages, []) == [f"{i:02}" for i in range(12)]
+    assert [item["title"] for item in paginator.prev().items] == pages[1][::-1]
+
+
+def test_keyset_pagination__field_name_same_as_database_name_of_another(app, db):
+    class Renamed(db.Document):
+        a = db.StringField(db_field="b")
+        b = db.StringField(db_field="c")
+
+    for i in range(4):
+        Renamed(a=str(3 - i), b=str(i)).save()
+
+    for queryset in (Renamed.objects, Renamed.objects.no_cache()):
+        paginator = KeysetPagination(queryset, per_page=2, field_filter_by="b")
+        pages = [[item.b for item in page.items] for page in paginator]
+        assert pages == [["0", "1"], ["2", "3"]]
+
+    paginator = KeysetPagination(
+        Renamed.objects.as_pymongo(), per_page=2, field_filter_by="b"
+    )
+    pages = [[item["c"] for item in page.items] for page in paginator]
+    assert pages == [["0", "1"], ["2", "3"]]
+
+
+class TestKeysetPaginationEmptyKeys:
+    """MongoDB returns documents without a value first, they are never "greater"."""
+
+    FIELDS = ["IntField", "StringField", "DateTimeField", "DecimalField", "UUIDField"]
+
+    @staticmethod
+    def value(field_class, number):
+        return {
+            "IntField": number,
+            "StringField": f"{number:02}",
+            "DateTimeField": datetime(2026, 1, 1 + number),
+            "DecimalField": number,
+            "UUIDField": uuid.UUID(int=number),
+        }[field_class]
+
+    @pytest.fixture
+    def create(self, app, db):
+        def _create(empty, filled, field_class="IntField"):
+            class Item(db.Document):
+                number = db.IntField()
+                rank = getattr(db, field_class)(db_field="r")
+
+            Item.drop_collection()
+            for i in range(empty):
+                Item(number=-1 - i).save()
+            for i in range(filled):
+                Item(number=i, rank=self.value(field_class, i)).save()
+            return Item
+
+        return _create
+
+    @staticmethod
+    def numbers(paginator):
+        return [item.number for item in paginator.items]
+
+    @pytest.mark.parametrize("field_class", FIELDS)
+    def test__one_document(self, create, field_class):
+        Item = create(empty=1, filled=6, field_class=field_class)
+        paginator = KeysetPagination(Item.objects, 3, field_filter_by="rank")
+        assert [self.numbers(page) for page in paginator] == [
+            [-1, 0, 1],
+            [2, 3, 4],
+            [5],
+        ]
+
+    @pytest.mark.parametrize("field_class", FIELDS)
+    def test__page_only_with_empty_keys(self, create, field_class):
+        Item = create(empty=2, filled=3, field_class=field_class)
+        paginator = KeysetPagination(Item.objects, 2, field_filter_by="rank")
+        assert len(self.numbers(paginator)) == 2
+        assert (paginator.next().page, self.numbers(paginator)) == (1, [0, 1])
+        assert (paginator.next().page, self.numbers(paginator)) == (2, [2])
+        with pytest.raises(StopIteration):
+            paginator.next()
+
+    def test__nothing_before_the_first_page(self, create):
+        Item = create(empty=1, filled=12)
+        paginator = KeysetPagination(Item.objects, 5, field_filter_by="rank")
+        assert self.numbers(paginator.prev()) == []
+        assert self.numbers(paginator.prev()) == []
+        assert self.numbers(paginator.next()) == [-1, 0, 1, 2, 3]
+        assert self.numbers(paginator.next()) == [4, 5, 6, 7, 8]
+
+    @pytest.mark.parametrize("as_pymongo", [True, False])
+    def test__too_many_documents(self, create, as_pymongo):
+        """There is no way to continue, but this should not be an endless loop."""
+        Item = create(empty=7, filled=3)
+        queryset = Item.objects.as_pymongo() if as_pymongo else Item.objects
+        paginator = KeysetPagination(queryset, 5, field_filter_by="rank")
+        with pytest.raises(ValueError, match="Cannot paginate by field 'rank'"):
+            for _ in paginator:
+                pass
+
+    def test__key_is_not_loaded(self, create):
+        Item = create(empty=0, filled=7)
+        queryset = Item.objects.only("number")
+        paginator = KeysetPagination(queryset, 5, field_filter_by="rank")
+        with pytest.raises(ValueError, match="Cannot paginate by field 'rank'"):
+            paginator.next()
+
+
+def test_pagination__subclass_without_max_depth(app, todo):
+    class CustomPagination(Pagination):
+        def __init__(self, iterable, page, per_page, first_page_index=1):
+            super().__init__(
+                iterable, page, per_page, first_page_index=first_page_index
+            )
+
+    paginator = CustomPagination(todo.objects, 1, 5).next()
+    assert isinstance(paginator, CustomPagination)
+    assert paginator.page == 2
+    assert paginator.prev().page == 1

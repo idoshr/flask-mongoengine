@@ -7,6 +7,8 @@ from flask_mongoengine.pagination.abc_pagination import ABCPagination
 
 
 class Pagination(ABCPagination):
+    max_depth = None  # For subclasses, that do not call parent __init__
+
     def __init__(
         self,
         iterable,
@@ -56,6 +58,14 @@ class Pagination(ABCPagination):
         """The total number of pages"""
         return int(math.ceil(self.total / float(self.per_page)))
 
+    def _get_page(self, iterable, page: int):
+        """Return another page with the same settings."""
+        options = {"per_page": self.per_page, "first_page_index": self.first_page_index}
+        if self.max_depth is not None:
+            # Subclasses may have own __init__ without this parameter.
+            options["max_depth"] = self.max_depth
+        return self.__class__(iterable, page=page, **options)
+
     def prev(self, error_out=False):
         """Returns a :class:`Pagination` object for the previous page."""
         assert (
@@ -65,13 +75,7 @@ class Pagination(ABCPagination):
         if isinstance(iterable, BaseQuerySet):
             iterable._skip = None
             iterable._limit = None
-        return self.__class__(
-            iterable,
-            page=self.page - 1,
-            per_page=self.per_page,
-            max_depth=self.max_depth,
-            first_page_index=self.first_page_index,
-        )
+        return self._get_page(iterable, self.page - 1)
 
     @property
     def prev_num(self) -> int:
@@ -92,13 +96,7 @@ class Pagination(ABCPagination):
         if isinstance(iterable, BaseQuerySet):
             iterable._skip = None
             iterable._limit = None
-        return self.__class__(
-            iterable,
-            page=self.page + 1,
-            per_page=self.per_page,
-            max_depth=self.max_depth,
-            first_page_index=self.first_page_index,
-        )
+        return self._get_page(iterable, self.page + 1)
 
     @property
     def has_next(self) -> bool:

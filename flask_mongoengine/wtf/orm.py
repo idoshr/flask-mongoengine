@@ -20,6 +20,7 @@ from flask_mongoengine.wtf.fields import (
     ModelSelectField,
     ModelSelectMultipleField,
     NoneStringField,
+    TextNumberRange,
     normalize_choices,
 )
 from flask_mongoengine.wtf.models import ModelForm
@@ -129,7 +130,7 @@ class ModelConverter(object):
     def _number_common(cls, model, field, kwargs):
         if field.max_value is not None or field.min_value is not None:
             kwargs["validators"].append(
-                validators.NumberRange(max=field.max_value, min=field.min_value)
+                TextNumberRange(max=field.max_value, min=field.min_value)
             )
 
     @converts("StringField")

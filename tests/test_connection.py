@@ -431,3 +431,79 @@ def test_connection__pymongo_options_are_not_case_sensitive(
     db = MongoEngine(app)
     options = db.connection["default"].options
     assert getattr(options, option) == value / 1000
+
+
+def test_connection__config_attribute_is_used(app):
+    app.config["MONGODB_SETTINGS"] = {"ALIAS": "from_app"}
+    db = MongoEngine()
+    db.config = {
+        "MONGODB_SETTINGS": {"ALIAS": "custom", "DB": "flask_mongoengine_test_db"}
+    }
+    db.init_app(app)
+
+    assert list(db.connection) == ["custom"]
+    assert db.config["MONGODB_SETTINGS"]["ALIAS"] == "custom"
+
+
+def test_connection__config_attribute_set_by_subclass(app):
+    class CustomMongoEngine(MongoEngine):
+        def __init__(self):
+            super().__init__()
+            self.config = {"MONGODB_SETTINGS": {"ALIAS": "custom"}}
+
+    app.config["MONGODB_SETTINGS"] = {"ALIAS": "from_app"}
+    db = CustomMongoEngine()
+    db.init_app(app)
+
+    assert list(db.connection) == ["custom"]
+
+
+def test_connection__config_attribute_is_app_config_by_default(app):
+    app.config["MONGODB_SETTINGS"] = {"DB": "flask_mongoengine_test_db"}
+    assert MongoEngine().config is None
+    assert MongoEngine(app).config is app.config
+
+
+@pytest.fixture
+def create_app():
+    """Application factory. Returns created application with given database name."""
+
+    def _create_app(db: MongoEngine, name: str) -> Flask:
+        flask_app = Flask(name)
+        flask_app.config["MONGODB_SETTINGS"] = {"DB": name}
+        db.init_app(flask_app)
+        return flask_app
+
+    yield _create_app
+    mongoengine.connection.disconnect_all()
+
+
+def test_connection__same_alias_with_other_settings__is_shared_with_warning(create_app):
+    """Several apps of the same extension could always be created, even like this."""
+    db = MongoEngine()
+    first = create_app(db, "flask_mongoengine_test_db_1")
+    with pytest.warns(RuntimeWarning, match="alias 'default' is already used") as log:
+        second = create_app(db, "flask_mongoengine_test_db_2")
+
+    # Warning points to the code that should be fixed
+    files = [item.filename for item in log if item.category is RuntimeWarning]
+    assert files == [__file__]
+    with first.app_context():
+        connection = db.connection["default"]
+    with second.app_context():
+        assert db.connection["default"] is connection
+    assert mongoengine.get_db().name == "flask_mongoengine_test_db_1"
+
+
+def test_connection__same_alias_after_disconnect(create_app):
+    db = MongoEngine()
+    create_app(db, "flask_mongoengine_test_db_1")
+    mongoengine.disconnect()
+    create_app(db, "flask_mongoengine_test_db_2")
+    assert mongoengine.get_db().name == "flask_mongoengine_test_db_2"
+
+
+def test_connection__same_alias_of_other_extension__is_an_error(create_app):
+    create_app(MongoEngine(), "flask_mongoengine_test_db_1")
+    with pytest.raises(ConnectionFailure, match="different connection with alias"):
+        create_app(MongoEngine(), "flask_mongoengine_test_db_2")

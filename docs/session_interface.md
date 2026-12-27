@@ -14,6 +14,9 @@ db = MongoEngine(app)
 app.session_interface = MongoEngineSessionInterface(db)
 ```
 
+``Vary: Cookie`` header is added to any response that used the session or changed its
+cookie, same as Flask does. This way a shared cache does not return it to other users.
+
 ## How to migrate to Flask-session
 
 ### Step 1

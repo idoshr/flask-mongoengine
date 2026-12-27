@@ -1,9 +1,10 @@
 """Module responsible for connection setup."""
 
 import warnings
-from typing import List
+from typing import Iterable, List
 
 import mongoengine
+from mongoengine.connection import ConnectionFailure
 
 __all__ = (
     "create_connections",
@@ -108,10 +109,16 @@ def get_connection_settings(config: dict) -> List[dict]:
     return [_sanitize_settings(settings)]
 
 
-def create_connections(config: dict):
+def create_connections(config: dict, shared_aliases: Iterable[str] = ()):
     """
     Given Flask application's config dict, extract relevant config vars
     out of it and establish MongoEngine connection(s) based on them.
+
+    :param config: Flask application's config dict.
+    :param shared_aliases: Aliases already used by other apps of the same
+        :class:`~flask_mongoengine.MongoEngine` object. Mongoengine allows only one
+        connection per alias, so existing connection is used for them, with a warning
+        if settings are different.
     """
     # Validate that the config is a dict and dict is not empty
     if not config or not isinstance(config, dict):
@@ -127,6 +134,22 @@ def create_connections(config: dict):
             mongoengine.DEFAULT_CONNECTION_NAME,
         )
         connection_setting.setdefault("uuidRepresentation", "standard")
-        connections[alias] = mongoengine.connect(**connection_setting)
+        try:
+            connections[alias] = mongoengine.connect(**connection_setting)
+        except ConnectionFailure:
+            if alias not in shared_aliases:
+                raise
+            connections[alias] = mongoengine.get_connection(alias)
+            warnings.warn(
+                (
+                    f"MongoDB connection alias '{alias}' is already used by another "
+                    "Flask app with different settings. Settings of the new app are "
+                    "ignored, and it will use the database of the other app. Set "
+                    "different 'alias' for every app, or call "
+                    f"mongoengine.disconnect('{alias}') before creating the new one."
+                ),
+                RuntimeWarning,
+                stacklevel=3,
+            )
 
     return connections

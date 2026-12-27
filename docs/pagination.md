@@ -83,6 +83,11 @@ per_page = request.args.get('per_page', 10, type=int)
 KeysetPagination(Todo.objects, per_page=per_page, field_filter_by=field_filter_by)
 ```
 
+Values of the field should be unique, as only documents with a greater value are
+returned on the next page. MongoDB returns documents without a value first, and they
+cannot be distinguished from each other. So if there are more of them than fit on one
+page, `next()` and `prev()` raise `ValueError`.
+
 ## List field pagination
 
 List field pagination is when an API provides a key parameter that is

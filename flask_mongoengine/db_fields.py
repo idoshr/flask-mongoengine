@@ -312,6 +312,10 @@ class WtfFieldMixin:
             wtf_field_kwargs["choices"] = custom_fields.normalize_choices(
                 wtf_field_kwargs["choices"]
             )
+        if "validators" in wtf_field_kwargs:
+            wtf_field_kwargs["validators"] = custom_fields.normalize_number_range(
+                wtf_field_class, wtf_field_kwargs["validators"]
+            )
 
         return wtf_field_class(**wtf_field_kwargs)
 

@@ -1,3 +1,4 @@
+import functools
 import logging
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -14,10 +15,45 @@ class MongoEngineSession(CallbackDict, SessionMixin):
     def __init__(self, initial=None, sid=None):
         def on_update(self):
             self.modified = True
+            self.accessed = True
 
         CallbackDict.__init__(self, initial, on_update)
         self.sid = sid
+        #: Value of :attr:`sid` this session was loaded with, `None` for the new one.
+        self.stored_sid = None
         self.modified = False
+        self.accessed = False
+
+
+def _mark_accessed(method):
+    """Wrap dictionary method, that depends on session data, to notice its usage."""
+
+    @functools.wraps(method)
+    def wrapped(self, *args, **kwargs):
+        self.accessed = True
+        return method(self, *args, **kwargs)
+
+    return wrapped
+
+
+# Flask < 3.1.3 expects that session class tracks access to the data itself.
+for _name in (
+    "__contains__",
+    "__eq__",
+    "__getitem__",
+    "__iter__",
+    "__len__",
+    "__ne__",
+    "copy",
+    "get",
+    "items",
+    "keys",
+    "pop",
+    "popitem",
+    "setdefault",
+    "values",
+):
+    setattr(MongoEngineSession, _name, _mark_accessed(getattr(CallbackDict, _name)))
 
 
 class MongoEngineSessionInterface(SessionInterface):
@@ -76,9 +112,11 @@ class MongoEngineSessionInterface(SessionInterface):
                     expiration = expiration.replace(tzinfo=timezone.utc)
 
                 if expiration > datetime.now(timezone.utc):
-                    return MongoEngineSession(
+                    session = MongoEngineSession(
                         initial=stored_session.data, sid=stored_session.sid
                     )
+                    session.stored_sid = stored_session.sid
+                    return session
 
         return MongoEngineSession(sid=str(uuid.uuid4()))
 
@@ -96,13 +134,40 @@ class MongoEngineSessionInterface(SessionInterface):
             options["partitioned"] = True
         return options
 
+    def _store_session(self, session, expiration: datetime) -> bool:
+        """
+        Save session data to the database.
+
+        :returns: `False` if session was loaded from the database, but does not exist
+            there anymore. For example, user logged out in another request.
+        """
+        document = self.cls(sid=session.sid, data=session, expiration=expiration)
+        stored_sid = getattr(session, "stored_sid", None)
+        if stored_sid is None or stored_sid != session.sid:
+            document.save()
+            return True
+
+        # Not a `save`, as it creates the document again if it was deleted.
+        document.validate()
+        updated = self.cls.objects(sid=session.sid).update_one(
+            set__data=document.data, set__expiration=document.expiration
+        )
+        # None: amount is unknown, as write concern is disabled.
+        return updated is None or updated > 0
+
     def save_session(self, app, session, response):
+        # Should be the first one, any usage of the session below will change it.
+        if getattr(session, "accessed", True):
+            # Shared cache should not return this response to other users.
+            response.vary.add("Cookie")
+
         cookie_options = self._get_cookie_options(app)
 
         # If the session is modified to be empty, remove stored data and the cookie.
         # If the session is empty, return without setting the cookie.
         if not session:
             if session.modified:
+                response.vary.add("Cookie")
                 # Without this, old cookie value is still valid until expiration.
                 self.cls.objects(sid=session.sid).delete()
                 # Not a `delete_cookie`, as it has less options in old Werkzeug.
@@ -116,9 +181,10 @@ class MongoEngineSessionInterface(SessionInterface):
 
         expiration = datetime.now(timezone.utc) + self.get_expiration_time(app, session)
 
-        if session.modified:
-            self.cls(sid=session.sid, data=session, expiration=expiration).save()
+        if session.modified and not self._store_session(session, expiration):
+            return
 
+        response.vary.add("Cookie")
         response.set_cookie(
             app.config["SESSION_COOKIE_NAME"],
             session.sid,

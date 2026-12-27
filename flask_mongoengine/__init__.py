@@ -76,8 +76,8 @@ class MongoEngine:
         # Flask related data
         self.app = None
         self.config = config
-        # Settings passed by user, unlike `app.config`, are shared between all apps.
-        self._user_config = config
+        # Aliases of connections, created by this object for all apps.
+        self._connection_aliases = set()
 
         # Extended documents classes
         self.Document = documents.Document
@@ -85,6 +85,21 @@ class MongoEngine:
 
         if app is not None:
             self.init_app(app, config)
+
+    @property
+    def config(self):
+        """
+        Settings used for the last initialized app.
+
+        Assigned value has priority over `app.config` and is shared between all apps,
+        same as :attr:`config` argument of :class:`MongoEngine` and :func:`init_app`.
+        """
+        return self._active_config
+
+    @config.setter
+    def config(self, value):
+        self._user_config = value
+        self._active_config = value
 
     def init_app(self, app, config=None):
         if not app or not isinstance(app, Flask):
@@ -117,13 +132,14 @@ class MongoEngine:
 
         if config:
             # Passed config have max priority, over init config.
-            self._user_config = config
+            self.config = config
 
         # If no configs passed, use app.config. Every app use its own one.
-        self.config = self._user_config or app.config
+        self._active_config = self._user_config or app.config
 
         # Obtain db connection(s)
-        connections = create_connections(self.config)
+        connections = create_connections(self.config, self._connection_aliases)
+        self._connection_aliases.update(connections)
 
         # Store objects in application instance so that multiple apps do not
         # end up accessing the same objects.
