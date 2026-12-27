@@ -1,5 +1,10 @@
+import uuid
+import warnings
+
 import mongoengine
 import pytest
+from bson.binary import PYTHON_LEGACY, STANDARD
+from bson.codec_options import CodecOptions
 from flask import Flask
 from mongoengine.connection import ConnectionFailure
 from mongoengine.context_managers import switch_db
@@ -507,3 +512,96 @@ def test_connection__same_alias_of_other_extension__is_an_error(create_app):
     create_app(MongoEngine(), "flask_mongoengine_test_db_1")
     with pytest.raises(ConnectionFailure, match="different connection with alias"):
         create_app(MongoEngine(), "flask_mongoengine_test_db_2")
+
+
+class TestUuidRepresentation:
+    """Incorrect one makes impossible to find documents by already stored UUIDs."""
+
+    URI = "mongodb://localhost:27017/flask_mongoengine_test_db"
+
+    @pytest.fixture
+    def connect(self, app):
+        def _connect(**settings):
+            app.config["MONGODB_SETTINGS"] = settings
+            return MongoEngine(app).connection["default"]
+
+        return _connect
+
+    @pytest.mark.parametrize(
+        ["settings", "expected"],
+        [
+            ({"host": URI}, STANDARD),
+            ({"host": f"{URI}?uuidRepresentation=standard"}, STANDARD),
+            ({"host": f"{URI}?uuidRepresentation=pythonLegacy"}, PYTHON_LEGACY),
+            ({"host": f"{URI}?retryWrites=true&uuidrepresentation=javaLegacy"}, 5),
+            ({"host": [f"{URI}?uuidRepresentation=pythonLegacy"]}, PYTHON_LEGACY),
+            ({"host": ["localhost"], "db": "flask_mongoengine_test_db"}, STANDARD),
+            # Separate setting has priority
+            (
+                {
+                    "host": f"{URI}?uuidRepresentation=pythonLegacy",
+                    "UUIDREPRESENTATION": "standard",
+                },
+                STANDARD,
+            ),
+        ],
+    )
+    def test__uri_option_is_used(self, connect, settings, expected):
+        """Stored data may become unavailable, so changed value is never silent."""
+        with warnings.catch_warnings(record=True) as messages:
+            warnings.simplefilter("always")
+            client = connect(**settings)
+
+        assert client.codec_options.uuid_representation == expected
+        messages = [
+            str(message.message)
+            for message in messages
+            if "uuidRepresentation" in str(message.message)
+        ]
+        assert len(messages) == (0 if expected == STANDARD else 1)
+
+    def test__uri_option_is_used__warning(self, connect):
+        uri = self.URI.replace("//", "//user:password@", 1)
+        with pytest.warns(UserWarning, match="'pythonLegacy'") as messages:
+            connect(host=f"{uri}?uuidRepresentation=pythonLegacy&connect=false")
+        text = "".join(str(message.message) for message in messages)
+        assert "password" not in text
+
+    def test__same_separate_setting__no_warning(self, connect, recwarn):
+        client = connect(
+            host=f"{self.URI}?uuidRepresentation=pythonLegacy",
+            uuidRepresentation="pythonLegacy",
+        )
+        assert client.codec_options.uuid_representation == PYTHON_LEGACY
+        assert not [m for m in recwarn if "uuidRepresentation" in str(m.message)]
+
+    def test__stored_documents_are_available(self, app, connect):
+        value = uuid.uuid4()
+        with MongoClient("localhost", 27017) as client:
+            collection = client.get_database(
+                "flask_mongoengine_test_db",
+                codec_options=CodecOptions(uuid_representation=PYTHON_LEGACY),
+            )["device"]
+            collection.drop()
+            collection.insert_one({"serial": value})
+
+            with pytest.warns(UserWarning, match="uuidRepresentation"):
+                connect(host=f"{self.URI}?uuidRepresentation=pythonLegacy")
+
+            class Device(mongoengine.Document):
+                serial = mongoengine.UUIDField()
+                meta = {"collection": "device"}
+
+            assert Device.objects.get(serial=value).serial == value
+            collection.drop()
+
+
+@pytest.mark.parametrize("container", [list, tuple])
+def test_connection__several_settings_in_any_sequence(app, container):
+    names = ["flask_mongoengine_test_db_1", "flask_mongoengine_test_db_2"]
+    app.config["MONGODB_SETTINGS"] = container(
+        {"db": name, "alias": alias} for name, alias in zip(names, ["default", "other"])
+    )
+    db = MongoEngine(app)
+    assert set(db.connection) == {"default", "other"}
+    assert [mongoengine.get_db(alias).name for alias in ("default", "other")] == names

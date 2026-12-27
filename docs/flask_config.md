@@ -169,6 +169,21 @@ parent packages versions changed.
 Database name from uri has priority over name. (MongoEngine behaviour).
 ```
 
+``uuidRepresentation`` option of the uri is used, if there is no such separate setting.
+Default value is ``standard``.
+
+```{warning}
+Previous versions ignored ``uuidRepresentation`` option of the uri, and always used
+``standard``. If your uri has another value there, UUIDs stored by these versions cannot be
+found any more, and there is a warning about this on application start. Set the correct
+value separately, it has priority over the uri:
+
+- ``"uuidRepresentation": "standard"``, if UUIDs were stored by previous versions of
+  flask-mongoengine.
+- The same value as in the uri, if UUIDs were stored by other applications. This also
+  hides the warning.
+```
+
 If uri presents and doesn't contain database name db setting entirely ignore and db
 name set to ``test``:
 

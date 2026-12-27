@@ -56,6 +56,20 @@ for _name in (
     setattr(MongoEngineSession, _name, _mark_accessed(getattr(CallbackDict, _name)))
 
 
+def _to_plain_data(value):
+    """
+    Replace mongoengine containers with regular :class:`dict` and :class:`list`.
+
+    Mongoengine ones notify their document about any change. Document is not available
+    after session is loaded, so any change of nested data raises an exception.
+    """
+    if isinstance(value, dict):
+        return {key: _to_plain_data(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_to_plain_data(item) for item in value]
+    return value
+
+
 class MongoEngineSessionInterface(SessionInterface):
     """SessionInterface for mongoengine"""
 
@@ -105,7 +119,8 @@ class MongoEngineSessionInterface(SessionInterface):
         if sid:
             stored_session = self.cls.objects(sid=sid).first()
 
-            if stored_session:
+            # Session without expiration was not saved by us, handled as expired.
+            if stored_session and stored_session.expiration:
                 expiration = stored_session.expiration
 
                 if not expiration.tzinfo:
@@ -113,7 +128,8 @@ class MongoEngineSessionInterface(SessionInterface):
 
                 if expiration > datetime.now(timezone.utc):
                     session = MongoEngineSession(
-                        initial=stored_session.data, sid=stored_session.sid
+                        initial=_to_plain_data(stored_session.data),
+                        sid=stored_session.sid,
                     )
                     session.stored_sid = stored_session.sid
                     return session

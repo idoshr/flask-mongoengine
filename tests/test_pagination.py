@@ -1,4 +1,5 @@
 import copy
+import random
 import uuid
 from datetime import datetime
 
@@ -438,3 +439,106 @@ def test_pagination__subclass_without_max_depth(app, todo):
     assert isinstance(paginator, CustomPagination)
     assert paginator.page == 2
     assert paginator.prev().page == 1
+
+
+class TestPaginationSameAsSlices:
+    """Any pagination should return the same as slices of a regular sorted list."""
+
+    @pytest.fixture(params=range(12))
+    def rnd(self, request):
+        """Different, but always the same for each test run, random values."""
+        return random.Random(request.param)
+
+    @pytest.fixture
+    def Number(self, db):
+        class Number(db.Document):
+            value = db.IntField(db_field="v")
+            values = db.ListField(field=db.IntField())
+
+        return Number
+
+    @pytest.fixture
+    def values(self, rnd, Number):
+        values = rnd.sample(range(100), rnd.randint(0, 12))
+        if values:
+            Number.objects.insert([Number(value=value) for value in values])
+        return sorted(values)
+
+    def test__keyset__random_walk(self, rnd, Number, values):
+        """Go in any direction, change it at any moment."""
+        per_page = rnd.randint(1, 5)
+        start, end, is_forward = 0, min(per_page, len(values)), True
+        page = Number.objects.paginate_by_keyset(
+            per_page=per_page, field_filter_by=rnd.choice(["value", "v"])
+        )
+        assert page.total == len(values)
+        assert page.pages == len(range(0, len(values), per_page))
+
+        for _ in range(12):
+            expected = values[start:end]
+            items = [item.value for item in page.items]
+            assert items == (expected if is_forward else expected[::-1])
+
+            if rnd.random() < 0.6:
+                if is_forward and end >= len(values):
+                    with pytest.raises(StopIteration):
+                        page.next()
+                    continue
+                page.next()
+                start, end, is_forward = end, min(end + per_page, len(values)), True
+            else:
+                page.prev()
+                start, end, is_forward = max(start - per_page, 0), start, False
+                if start == end:  # Nothing before the first page
+                    assert list(page.items) == []
+                    break
+
+    def test__pages(self, app, rnd, Number, values):
+        per_page, first_index = rnd.randint(1, 5), rnd.choice([0, 1])
+        document = Number(value=1000, values=values).save()
+        options = {"per_page": per_page, "first_page_index": first_index}
+        pages_amount = len(range(0, len(values), per_page))
+
+        def get_pages(number):
+            queryset = Number.objects(value__lt=1000).order_by("value")
+            yield Pagination(values, number, **options)
+            yield queryset.paginate(number, **options)
+            yield Number.objects.paginate_field(
+                "values", document.pk, number, **options
+            )
+
+        for number in range(first_index, first_index + max(pages_amount, 1)):
+            offset = (number - first_index) * per_page
+            for page in get_pages(number):
+                items = [getattr(item, "value", item) for item in page.items]
+                assert items == values[offset : offset + per_page]
+                assert page.total == len(values)
+                assert page.pages == pages_amount
+                assert page.has_prev == (number > first_index)
+                assert page.has_next == (offset + per_page < len(values))
+                numbers = [num for num in page.iter_pages() if num is not None]
+                assert set(numbers) <= set(range(first_index, page.pages + first_index))
+                assert numbers == sorted(set(numbers))
+
+        if pages_amount:
+            for page in get_pages(first_index + pages_amount - 1):
+                with pytest.raises(NotFound):
+                    page.next()
+
+
+@pytest.mark.parametrize(
+    ["edges", "expected"],
+    [
+        ({}, [1, 2, None, 8, 9, 10, 11, 12, 13, 14, 15, None, 19, 20]),
+        ({"right_edge": 0}, [1, 2, None, 8, 9, 10, 11, 12, 13, 14, 15, None]),
+        ({"left_edge": 0}, [None, 8, 9, 10, 11, 12, 13, 14, 15, None, 19, 20]),
+        (
+            {"left_edge": 1, "left_current": 0, "right_current": 0, "right_edge": 1},
+            [1, None, 10, None, 20],
+        ),
+        ({"left_current": 20, "right_current": 20}, list(range(1, 21))),
+    ],
+)
+def test_iter_pages__edges(edges, expected):
+    page = Pagination(range(20), page=10, per_page=1)
+    assert list(page.iter_pages(**edges)) == expected

@@ -64,6 +64,10 @@ For all fields, processed by Flask-Mongoengine integration:
   removed in version **3.0.0**. If you have own nesting classes, you should check
   inheritance and make an update.
 - Field's {attr}`choices`, if exist, used as form {attr}`choices`.
+- If form field class is replaced with {attr}`wtf_field_class`, generated options that are
+  not supported by the new class ({attr}`format` of dates, {attr}`null` of
+  {class}`.db_fields.DictField` and {attr}`places` of {class}`.db_fields.DecimalField`)
+  are not used. Options from {attr}`wtf_options` are always passed.
 
 ```{warning}
 As at version **2.0.0** there is no {attr}`wtf_validators` duplicates/conflicts check.
@@ -184,6 +188,23 @@ class BooleanDemoModel(db.Document):
 
 ```
 
+#### BooleanField with choices in database definition
+
+Dropdown contains only provided values, and there is no option for not selected value.
+
+```python
+"""boolean_demo.py"""
+from example_app.models import db
+
+
+class BooleanDemoModel(db.Document):
+    """Documentation example model."""
+
+    boolean_field_with_choices = db.BooleanField(
+        choices=[(True, "Enabled"), (False, "Disabled")]
+    )
+```
+
 #### BooleanField with default `True` value, but with allowed nulls
 
 ```python
@@ -200,7 +221,7 @@ class BooleanDemoModel(db.Document):
 ## ComplexDateTimeField
 
 - API: {class}`.db_fields.ComplexDateTimeField`
-- Default form field class: {class}`wtforms.fields.DateTimeLocalField`
+- Default form field class: {class}`~.MongoDateTimeLocalField`
 
 ### Form generation behaviour
 
@@ -301,13 +322,15 @@ class DateTimeModel(db.Document):
 ## DateTimeField
 
 - API: {class}`.db_fields.DateTimeField`
-- Default form field class: {class}`wtforms.fields.DateTimeLocalField`
+- Default form field class: {class}`~.MongoDateTimeLocalField`
 
 ### Form generation behaviour
 
 DateTimeField stores date and time information in database `date` format. This
 format allow precision up to milliseconds dimension. By default, generated form will
-use HTML5 `<input type="datetime-local">` with precision set to seconds.
+use HTML5 `<input type="datetime-local">` with precision set to seconds. Milliseconds of
+already stored value are shown, and saved back, only if `step` attribute is less than a
+second.
 
 Field is easy adjustable, to use any other precision. Check examples and example app
 for more details.
@@ -367,8 +390,9 @@ class DateTimeModel(db.Document):
 
 ### Form generation behaviour
 
-From form generation side this field is pretty standard and do not use any form
-generation adjustments.
+From form generation side this field is pretty standard. Form field shows the same amount
+of decimal places, as set by {attr}`precision` of database field. Use {attr}`places` in
+{attr}`wtf_options` to change this.
 
 If database field definition has any of {attr}`min_value` or {attr}`max_value`, then
 {class}`~wtforms.validators.NumberRange` validator will be added to form field.

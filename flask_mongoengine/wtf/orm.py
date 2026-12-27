@@ -21,7 +21,8 @@ from flask_mongoengine.wtf.fields import (
     ModelSelectMultipleField,
     NoneStringField,
     TextNumberRange,
-    normalize_choices,
+    coerce_boolean,
+    normalize_choices_options,
 )
 from flask_mongoengine.wtf.models import ModelForm
 
@@ -90,8 +91,9 @@ class ModelConverter(object):
 
     @orm_deprecated
     def _process_convert_for_choice_fields(self, field, field_class, kwargs):
-        kwargs["choices"] = normalize_choices(field.choices)
+        kwargs["choices"] = field.choices
         kwargs["coerce"] = self.coerce(field_class)
+        kwargs = normalize_choices_options(kwargs)
         if kwargs.pop("multiple", False):
             return f.SelectMultipleField(**kwargs)
         if kwargs.pop("radio", False):
@@ -199,6 +201,9 @@ class ModelConverter(object):
 
     @converts("ListField")
     def conv_List(self, model, field, kwargs):
+        if field.field is None:
+            # List of any values, type of the form field is unknown.
+            return None
         if isinstance(field.field, ReferenceField):
             return ModelSelectMultipleField(model=field.field.document_type, **kwargs)
         if field.field.choices:
@@ -206,6 +211,9 @@ class ModelConverter(object):
             return self.convert(model, field.field, kwargs)
         field_args = kwargs.pop("field_args", {})
         unbound_field = self.convert(model, field.field, field_args)
+        if unbound_field is None:
+            # Same as for not supported field itself.
+            return None
         unacceptable = {
             "validators": [],
             "filters": [],
@@ -254,7 +262,8 @@ class ModelConverter(object):
     def coerce(self, field_type):
         coercions = {
             "IntField": int,
-            "BooleanField": bool,
+            # Not a `bool`, submitted "False" is not an empty string.
+            "BooleanField": coerce_boolean,
             "FloatField": float,
             "DecimalField": decimal.Decimal,
             "ObjectIdField": ObjectId,
@@ -281,7 +290,8 @@ def _get_fields_names(
     if only:
         field_names = [field for field in only if field in field_names]
     elif exclude:
-        field_names = [field for field in field_names if field not in set(exclude)]
+        exclude = set(exclude)  # Can be an iterator
+        field_names = [field for field in field_names if field not in exclude]
 
     return field_names
 

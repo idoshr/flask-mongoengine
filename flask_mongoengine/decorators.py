@@ -5,6 +5,8 @@ import logging
 import warnings
 
 try:
+    # Forms generation requires both packages
+    import flask_wtf  # noqa
     import wtforms  # noqa
 
     wtf_installed = True

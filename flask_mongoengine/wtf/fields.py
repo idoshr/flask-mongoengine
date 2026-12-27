@@ -6,6 +6,7 @@ __all__ = [
     "ModelSelectField",
     "QuerySetSelectField",
 ]
+from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from types import SimpleNamespace
 from typing import Callable, Optional, SupportsFloat
@@ -25,10 +26,11 @@ except ImportError:  # pragma: no cover
     Choice = None
     SelectChoice = None
 
-wtf_version = list(wtforms.__version__.split("."))
-new_wtf_version = (int(wtf_version[0]) >= 3 and int(wtf_version[1]) >= 1) or int(
-    wtf_version[0]
-) > 3
+# WTForms >= 3.1.0, where choices have `render_kw`. Version is checked only for already
+# released WTForms, the format of the next ones may be any.
+new_wtf_version = Choice is not None or (
+    [int(number) for number in wtforms.__version__.split(".")[:2]] >= [3, 1]
+)
 
 
 if SelectChoice is not None:
@@ -49,7 +51,51 @@ if SelectChoice is not None:
             SelectChoice.__init__(self, value, label, render_kw or {}, optgroup)
 
 
-def normalize_choices(choices):
+def _is_boolean_choice(choice) -> bool:
+    """Check that value of the ``choice``, in any supported format, is boolean."""
+    if isinstance(choice, (list, tuple)):
+        choice = choice[0] if choice else None
+    elif SelectChoice is not None and isinstance(choice, SelectChoice):
+        choice = choice.value
+    return isinstance(choice, bool)
+
+
+def _is_string_supported(value: bool, coerce: Callable) -> bool:
+    """Check that ``coerce`` returns the same for ``value`` and its text."""
+    try:
+        return coerce(str(value)) == coerce(value)
+    except Exception:  # Any function defined by user
+        return False
+
+
+def _stringify_boolean_choices(choices: list, coerce: Callable) -> list:
+    """
+    Return ``choices`` with boolean values replaced by strings, if this is possible.
+
+    WTForms before 3.3.0 renders `True` as ``<option value>`` and `False` as
+    ``<option>``, so browser submits an empty string or a label instead of them.
+    """
+    stringified = []
+    is_plain_value_changed = False
+    for choice in choices:
+        if _is_boolean_choice(choice):
+            is_plain = isinstance(choice, bool)
+            value, *other = (choice, str(choice)) if is_plain else choice
+            if _is_string_supported(value, coerce):
+                choice = (str(value), *other)
+                is_plain_value_changed = is_plain_value_changed or is_plain
+        stringified.append(choice)
+
+    if is_plain_value_changed:
+        # WTForms checks only the first choice, to find out the format of all of them.
+        return [
+            choice if isinstance(choice, (list, tuple)) else (choice, choice)
+            for choice in stringified
+        ]
+    return stringified
+
+
+def normalize_choices(choices, coerce: Callable = str):
     """
     Convert list-like ``choices`` to the format expected by installed WTForms version.
 
@@ -59,16 +105,16 @@ def normalize_choices(choices):
     fail on plain values that are not strings.
 
     Pairs are still tuples after conversion, so they can be compared and unpacked.
-    Strings, callable, dictionary and `None` values are returned as is, same as any
-    value on WTForms before 3.3.0.
+    Strings, and callable, dictionary or `None` instead of a list, are not changed. Same
+    for any value on WTForms before 3.3.0, except boolean ones.
+
+    :param coerce: Function of the form field, that converts submitted value.
     """
-    if (
-        SelectChoice is None
-        or choices is None
-        or callable(choices)
-        or isinstance(choices, dict)
-    ):
+    if choices is None or callable(choices) or isinstance(choices, dict):
         return choices
+
+    if SelectChoice is None:
+        return _stringify_boolean_choices(list(choices), coerce)
 
     normalized = []
     for choice in choices:
@@ -79,6 +125,23 @@ def normalize_choices(choices):
         else:
             normalized.append(SelectChoice(value=choice, label=choice))
     return normalized
+
+
+def normalize_choices_options(options: dict) -> dict:
+    """
+    Return select field ``options`` with ``choices`` and ``coerce``, that work together.
+
+    :class:`bool` is not able to convert submitted value of boolean choice, because
+    ``bool("False")`` is `True`. It is replaced by :func:`coerce_boolean`.
+    """
+    choices, coerce = options["choices"], options.get("coerce", str)
+    if not (choices is None or callable(choices) or isinstance(choices, dict)):
+        choices = list(choices)
+        if coerce is bool and any(_is_boolean_choice(choice) for choice in choices):
+            options = {**options, "coerce": coerce_boolean}
+            coerce = coerce_boolean
+
+    return {**options, "choices": normalize_choices(choices, coerce)}
 
 
 def _make_choice(value, label, selected, render_kw):
@@ -143,11 +206,12 @@ def coerce_boolean(value: Optional[str]) -> Optional[bool]:
     except AttributeError:
         pass
 
+    # Numbers: BooleanField accepts them in choices, as `1 == True` and `0 == False`.
     if value is None or value in {"", "none", "null"}:
         return None
-    elif value is False or value in {"no", "n", "false"}:
+    elif value in {False, "0", "no", "n", "false"}:
         return False
-    elif value is True or value in {"yes", "y", "true"}:
+    elif value in {True, "1", "yes", "y", "true"}:
         return True
     else:
         raise ValueError("Unexpected string value.")
@@ -195,7 +259,9 @@ class QuerySetSelectField(wtf_fields.SelectFieldBase):
         self.allow_blank = allow_blank
         self.blank_text = blank_text
         self.label_modifier = label_modifier
-        self.queryset = queryset
+        # Queryset caches its results, and the same object is used by all instances of
+        # the form. Without a copy, changes in the database will not be ever visible.
+        self.queryset = queryset if queryset is None else queryset.clone()
 
     def iter_choices(self):
         """
@@ -203,9 +269,7 @@ class QuerySetSelectField(wtf_fields.SelectFieldBase):
         iterable of (value, label, selected) tuples.
         """
         if self.allow_blank:
-            yield _make_choice(
-                "__None", self.blank_text, self.data is None, self.render_kw or {}
-            )
+            yield _make_choice("__None", self.blank_text, self.data is None, {})
 
         if self.queryset is None:
             return
@@ -222,7 +286,8 @@ class QuerySetSelectField(wtf_fields.SelectFieldBase):
                 selected = obj in self.data
             else:
                 selected = self._is_selected(obj)
-            yield _make_choice(obj.id, label, selected, self.render_kw or {})
+            # Not `self.render_kw`, these are attributes of the <select> itself.
+            yield _make_choice(obj.pk, label, selected, {})
 
     def process_formdata(self, valuelist):
         """
@@ -306,7 +371,16 @@ class QuerySetSelectMultipleField(QuerySetSelectField):
         except (MongoValidationError, ValueError):
             # At least one of submitted values cannot be a primary key at all.
             self.data = None
-        self._is_unknown_choice = bool(valuelist) and self.data is None
+            self._is_unknown_choice = True
+            return
+
+        document_class = self.queryset._document
+        pk_field = document_class._fields[document_class._meta["id_field"]]
+        # Database values: python value of a reference may be a document, or DBRef.
+        submitted = {str(pk_field.to_mongo(value)) for value in valuelist}
+        self._is_unknown_choice = not submitted.issubset(
+            str(pk_field.to_mongo(document.pk)) for document in self.data or []
+        )
 
     def _is_selected(self, item):
         return item in self.data if self.data else False
@@ -320,10 +394,9 @@ class ModelSelectField(QuerySetSelectField):
     """
 
     def __init__(self, label="", validators=None, model=None, **kwargs):
-        queryset = kwargs.pop("queryset", model.objects)
-        super(ModelSelectField, self).__init__(
-            label, validators, queryset=queryset, **kwargs
-        )
+        if "queryset" not in kwargs:
+            kwargs["queryset"] = model.objects
+        super(ModelSelectField, self).__init__(label, validators, **kwargs)
 
 
 # noinspection PyAttributeOutsideInit,PyAbstractClass
@@ -333,10 +406,9 @@ class ModelSelectMultipleField(QuerySetSelectMultipleField):
     """
 
     def __init__(self, label="", validators=None, model=None, **kwargs):
-        queryset = kwargs.pop("queryset", model.objects)
-        super(ModelSelectMultipleField, self).__init__(
-            label, validators, queryset=queryset, **kwargs
-        )
+        if "queryset" not in kwargs:
+            kwargs["queryset"] = model.objects
+        super(ModelSelectMultipleField, self).__init__(label, validators, **kwargs)
 
 
 # noinspection PyAttributeOutsideInit,PyAbstractClass
@@ -415,6 +487,12 @@ class BinaryField(wtf_fields.TextAreaField):
     Custom TextAreaField that converts its value with binary_type.
     """
 
+    def _value(self):
+        """Show the same text that was submitted, not a python bytes literal."""
+        if isinstance(self.data, bytes):
+            return self.data.decode("utf-8", errors="replace")
+        return super()._value()
+
     def process_formdata(self, valuelist):
         """
         Process data received over the wire from a form.
@@ -476,9 +554,8 @@ class MongoBooleanField(wtf_fields.SelectField):
         super().__init__(
             label=label,
             validators=validators,
-            coerce=coerce,
-            choices=normalize_choices(choices),
             validate_choice=validate_choice,
+            **normalize_choices_options({"choices": choices, "coerce": coerce}),
             **kwargs,
         )
 
@@ -554,6 +631,46 @@ class MongoFloatField(wtf_fields.FloatField):
     """
 
     widget = wtf_widgets.NumberInput(step="any")
+
+
+class MongoDateTimeLocalField(wtf_fields.DateTimeLocalField):
+    """
+    Regular :class:`wtforms.fields.DateTimeLocalField`, that keeps milliseconds.
+
+    Milliseconds are rendered only if user is able to edit them, i.e. ``step``
+    attribute of the input is less than a second, and one of the field formats accepts
+    them. More precise value is not supported by browsers.
+    """
+
+    def _is_milliseconds_required(self) -> bool:
+        step = (self.render_kw or {}).get("step")
+        try:
+            return step == "any" or float(step) < 1
+        except (TypeError, ValueError):
+            return False
+
+    def _is_accepted(self, value: str) -> bool:
+        """Check that ``value`` can be submitted back."""
+        for format in self.strptime_format:
+            try:
+                datetime.strptime(value, format)
+                return True
+            except ValueError:
+                pass
+        return False
+
+    def _value(self):
+        """Add milliseconds to stored data, but do not change submitted one."""
+        value = super()._value()
+        if (
+            self.raw_data
+            or not getattr(self.data, "microsecond", 0)
+            or not self.format[0].endswith(":%S")
+            or not self._is_milliseconds_required()
+        ):
+            return value
+        precise_value = f"{value}.{self.data.microsecond // 1000:03d}"
+        return precise_value if self._is_accepted(precise_value) else value
 
 
 class _DateTimeTextInput(wtf_widgets.DateTimeLocalInput):
