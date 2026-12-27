@@ -27,3 +27,12 @@ app.json_provider_class = CustomJSONEncoder
 app.json = app.json_provider_class(app)
 
 ```
+
+Provider should be configured before `MongoEngine.init_app()`. Any other way, supported by
+Flask, can be used too. For example, support of mongo objects is added to already existing
+provider, and all its settings are kept:
+
+```python
+app.json.sort_keys = False
+db = MongoEngine(app)
+```

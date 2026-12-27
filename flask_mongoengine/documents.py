@@ -56,7 +56,10 @@ class BaseQuerySet(QuerySet):
         :param _message_404: Message for 404 comment, not forwarded to
             :func:`~mongoengine.queryset.QuerySet.get`
         """
-        return self.first() or self._abort_404(_message_404)
+        item = self.first()
+        if item is None:
+            self._abort_404(_message_404)
+        return item  # May be falsy, for example, with `scalar()`
 
     def paginate(self, page, per_page, first_page_index=1, max_depth=None):
         """
@@ -87,7 +90,7 @@ class BaseQuerySet(QuerySet):
         QuerySet.
         """
         # TODO this doesn't sound useful at all - remove in next release?
-        item = self.get(id=doc_id)
+        item = self.get(pk=doc_id)
         count = getattr(item, f"{field_name}_count", "")
         total = total or count or len(getattr(item, field_name))
         return ListFieldPagination(
@@ -129,6 +132,7 @@ class WtfFormMixin:
         if only:
             field_names = [field for field in only if field in field_names]
         elif exclude:
+            exclude = set(exclude)  # Can be an iterator
             field_names = [field for field in field_names if field not in exclude]
 
         return field_names

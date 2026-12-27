@@ -169,6 +169,9 @@ parent packages versions changed.
 Database name from uri has priority over name. (MongoEngine behaviour).
 ```
 
+``uuidRepresentation`` option of the uri is used, if there is no such separate setting.
+Default value is ``standard``.
+
 If uri presents and doesn't contain database name db setting entirely ignore and db
 name set to ``test``:
 

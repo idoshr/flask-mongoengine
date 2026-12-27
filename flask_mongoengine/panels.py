@@ -4,6 +4,7 @@ __all__ = ["mongo_command_logger", "MongoDebugPanel"]
 import logging
 import sys
 from dataclasses import dataclass
+from functools import lru_cache
 from typing import List, Union
 
 from flask import current_app
@@ -121,9 +122,20 @@ class MongoCommandLogger(monitoring.CommandListener):
 mongo_command_logger = MongoCommandLogger()
 
 
+@lru_cache(maxsize=1)
+def _get_package_loader() -> PackageLoader:
+    """Return always the same object, as jinja loaders cannot be compared by value."""
+    return PackageLoader("flask_mongoengine", "templates")
+
+
 def _maybe_patch_jinja_loader(jinja_env):
-    """Extend jinja_env loader with flask_mongoengine templates folder."""
-    package_loader = PackageLoader("flask_mongoengine", "templates")
+    """
+    Extend jinja_env loader with flask_mongoengine templates folder.
+
+    Panel is created on every request, but the environment is shared between them, so
+    loader should be added only once.
+    """
+    package_loader = _get_package_loader()
     if not isinstance(jinja_env.loader, ChoiceLoader):
         jinja_env.loader = ChoiceLoader([jinja_env.loader, package_loader])
     elif package_loader not in jinja_env.loader.loaders:

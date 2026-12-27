@@ -1,3 +1,5 @@
+import gc
+import json
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -240,3 +242,93 @@ class TestVaryCookie:
         response = client.get("/public")
         assert "Set-Cookie" not in response.headers
         assert "Vary" not in response.headers
+
+
+class TestNestedData:
+    """Session, loaded from the database, is the same as any other python dictionary."""
+
+    @pytest.fixture
+    def client(self, app):
+        @app.route("/fill")
+        def fill():
+            session["cart"] = {"items": [{"id": 1, "tags": ["new"]}], "total": 1}
+            return "ok"
+
+        @app.route("/change")
+        def change():
+            gc.collect()  # Document of the session is not used anymore
+            cart = session["cart"]
+            cart["total"] = 2
+            cart["items"][0]["tags"].append("sale")
+            cart["items"].append({"id": 2})
+            del cart["items"][0]["id"]
+            session.modified = True
+            return "ok"
+
+        @app.route("/show")
+        def show():
+            return type(session["cart"]["items"]).__name__ + json.dumps(dict(session))
+
+        @app.route("/change-silently")
+        def change_silently():
+            session["cart"]["total"] = 100
+            return "ok"
+
+        client = app.test_client()
+        client.get("/fill")
+        return client
+
+    def test__can_be_changed(self, client, app):
+        assert client.get("/change").status_code == 200
+        expected = {"items": [{"tags": ["new", "sale"]}, {"id": 2}], "total": 2}
+        assert app.session_interface.cls.objects.get().data == {"cart": expected}
+        text = client.get("/show").get_data(as_text=True)
+        assert text == "list" + json.dumps({"cart": expected})
+
+    def test__change_without_modified_flag_is_not_saved(self, client, app):
+        """Same as in Flask itself, only the first level of the data is tracked."""
+        assert client.get("/change-silently").status_code == 200
+        assert app.session_interface.cls.objects.get().data["cart"]["total"] == 1
+
+    def test__saved_document_is_loaded_back(self, app, todo):
+        note = todo(title="note").save()
+
+        @app.route("/save")
+        def save():
+            session["notes"] = {"last": note}
+            return "ok"
+
+        @app.route("/title")
+        def title():
+            return session["notes"]["last"].title
+
+        client = app.test_client()
+        client.get("/save")
+        assert client.get("/title").get_data(as_text=True) == "note"
+
+
+def test__open_session__without_expiration__is_not_accepted(logout_app):
+    """Expiration can be missing, if data was migrated from another project."""
+    logout_app.session_interface.cls(sid="migrated", data={"a": "old"}).save()
+    cookie = {"Cookie": f"{logout_app.config['SESSION_COOKIE_NAME']}=migrated"}
+    response = logout_app.test_client().get("/user", headers=cookie)
+    assert response.get_data(as_text=True) == "anonymous"
+
+
+@pytest.mark.parametrize(
+    ["config", "expected"],
+    [({}, timedelta(days=1)), ({"SESSION_TTL": {"hours": 2}}, timedelta(hours=2))],
+)
+def test__session_ttl__used_for_not_permanent_session(app, config, expected):
+    app.config.update(config)
+    app.test_client().get("/")
+    expiration = app.session_interface.cls.objects.get().expiration
+    remains = expiration.replace(tzinfo=timezone.utc) - datetime.now(timezone.utc)
+    assert expected - timedelta(minutes=1) < remains <= expected
+
+
+def test__save_session__partitioned_cookie(app):
+    if not hasattr(app.session_interface, "get_cookie_partitioned"):
+        pytest.skip("Requires Flask 3.1 or newer")
+    app.config.update(SESSION_COOKIE_SECURE=True, SESSION_COOKIE_PARTITIONED=True)
+    assert "Partitioned" in app.test_client().get("/").headers["Set-Cookie"]

@@ -1,7 +1,8 @@
 """Module responsible for connection setup."""
 
+import re
 import warnings
-from typing import Iterable, List
+from typing import Iterable, List, Optional
 
 import mongoengine
 from mongoengine.connection import ConnectionFailure
@@ -75,6 +76,22 @@ def _sanitize_settings(settings: dict) -> dict:
     return resolved_settings
 
 
+def _get_uri_uuid_representation(host) -> Optional[str]:
+    """
+    Return ``uuidRepresentation`` option of connection URI(s), if it is set there.
+
+    URI is not parsed by :mod:`pymongo`, as this makes DNS requests for some of them.
+    """
+    for uri in [host] if isinstance(host, str) else host or []:
+        if "://" not in uri:
+            continue
+        for option in re.split("[&;]", uri.partition("?")[2]):
+            name, _, value = option.partition("=")
+            if name.lower() == "uuidrepresentation":
+                return value
+    return None
+
+
 def get_connection_settings(config: dict) -> List[dict]:
     """
     Given a config dict, return a sanitized dict of MongoDB connection
@@ -102,7 +119,7 @@ def get_connection_settings(config: dict) -> List[dict]:
     settings = config["MONGODB_SETTINGS"]
 
     # If MONGODB_SETTINGS is a list of settings dicts, sanitize each dict separately.
-    if isinstance(settings, list):
+    if isinstance(settings, (list, tuple)):
         return [_sanitize_settings(settings_dict) for settings_dict in settings]
 
     # Otherwise, it should be a single dict describing a single connection.
@@ -133,7 +150,10 @@ def create_connections(config: dict, shared_aliases: Iterable[str] = ()):
             "alias",
             mongoengine.DEFAULT_CONNECTION_NAME,
         )
-        connection_setting.setdefault("uuidRepresentation", "standard")
+        connection_setting.setdefault(
+            "uuidRepresentation",
+            _get_uri_uuid_representation(connection_setting.get("host")) or "standard",
+        )
         try:
             connections[alias] = mongoengine.connect(**connection_setting)
         except ConnectionFailure:

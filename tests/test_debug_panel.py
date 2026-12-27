@@ -78,6 +78,17 @@ def test__maybe_patch_jinja_loader__extend_loader_when_initial_loader_is_choice_
 
 
 @flask_1_not_supported
+@pytest.mark.parametrize("loader", [DictLoader({}), ChoiceLoader([DictLoader({})])])
+def test__maybe_patch_jinja_loader__loader_is_added_only_once(loader):
+    """Function is called on every request with the same environment."""
+    jinja2_env = jinja2.Environment(loader=loader)
+    for _ in range(5):
+        _maybe_patch_jinja_loader(jinja2_env)
+    assert len(jinja2_env.loader.loaders) == 2
+    assert jinja2_env.get_template("panels/mongo-panel.html")
+
+
+@flask_1_not_supported
 class TestMongoDebugPanel:
     """Trivial tests to highlight any unexpected changes in namings or code."""
 
